@@ -10,6 +10,7 @@ mod cloud;
 mod cloud_ranges;
 mod delay;
 mod geo;
+mod jitter;
 mod monitor;
 mod overlay;
 mod p2p_delay;
