@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-19
 
+* First stable release.
 * Experimental input-delay metric for client-server matches: estimates the one-sided input delay that accumulates at
   the engine's ~120 s sync points (which a clean ping does not reveal), in sequence slots and milliseconds. Shown once
   a minute, in the live status line, and in the end-of-match summary; two columns added to `matchlogs.csv`. Decoded

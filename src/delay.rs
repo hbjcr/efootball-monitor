@@ -344,4 +344,58 @@ mod tests {
         }
         assert!(!d.valid(), "implausible rate must disable the tracker");
     }
+
+    #[test]
+    fn handles_16bit_wraparound() {
+        let mut d = DelayTracker::new();
+        d.reset(false);
+        let mut ts = 0i64;
+        // Start near the top so both counters wrap past 65535 mid-match.
+        for k in 0..400u32 {
+            ts += 18_518;
+            let seq = (65_300 + k) as u16;
+            let ack = (65_300 + k).wrapping_sub(1000) as u16;
+            d.on_upload(&up(seq), ts);
+            d.on_download(&dn(ack));
+        }
+        assert!(d.valid());
+        assert_eq!(d.cur_slots(), 0, "wraparound must not create spurious delay");
+    }
+
+    #[test]
+    fn short_payload_is_ignored() {
+        let mut d = DelayTracker::new();
+        d.reset(false);
+        d.on_upload(&[0u8; 10], 1000); // too short for bytes 20..22
+        d.on_download(&[0u8; 10]); // too short for bytes 19..21
+        assert!(!d.valid(), "no decodable samples => never validates");
+        assert_eq!(d.cur_slots(), 0);
+    }
+
+    #[test]
+    fn brief_low_delay_spike_does_not_inflate_baseline() {
+        let mut d = DelayTracker::new();
+        d.reset(false);
+        let mut ts = 0i64;
+        let base = 10_000u16;
+        // 99.5% of the match sits at a 1030-step lead; 0.5% briefly improves to
+        // 1000. A max baseline would latch on the spike and report ~30 slots for
+        // the bulk; the percentile baseline must ignore it.
+        for k in 0..600u16 {
+            ts += 18_518;
+            d.on_upload(&up(base + k), ts);
+            let lead = if k % 200 == 199 { 1000 } else { 1030 };
+            d.on_download(&dn(base + k - lead));
+        }
+        for k in 600..660u16 {
+            ts += 18_518;
+            d.on_upload(&up(base + k), ts);
+            d.on_download(&dn(base + k - 1030));
+        }
+        assert!(
+            d.cur_slots() <= 2,
+            "a rare low-delay spike must not inflate the baseline (got {})",
+            d.cur_slots()
+        );
+    }
 }
