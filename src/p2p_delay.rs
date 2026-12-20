@@ -124,6 +124,10 @@ impl P2pDelay {
     pub fn cur_delay_ms(&self) -> i64 {
         self.cur_delay_ms
     }
+    /// Worst smoothed input delay seen so far this match, in ms (0 if none yet).
+    pub fn peak_ms(&self) -> i64 {
+        self.peak_ms
+    }
 
     /// An outgoing game packet (us -> opponent): record our probes and whether
     /// our own client reports being starved of the opponent's frames.

@@ -831,6 +831,8 @@ impl Monitor {
                     self.delay.peak_slots(),
                     self.delay.peak_ms()
                 )
+            } else if i.p2p && self.p2p_delay.have_delay() {
+                format!(" - peak input delay {} ms", self.p2p_delay.peak_ms())
             } else {
                 String::new()
             };
@@ -887,6 +889,9 @@ impl Monitor {
                 self.delay.peak_slots().to_string(),
                 self.delay.peak_ms().to_string(),
             )
+        } else if i.p2p && self.p2p_delay.have_delay() {
+            // P2P has no slot concept; report ms only.
+            (String::new(), self.p2p_delay.peak_ms().to_string())
         } else {
             (String::new(), String::new())
         };
