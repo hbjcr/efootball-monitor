@@ -18,8 +18,8 @@ pub enum Status {
         /// Latest latency in ms (initial latency until the first sample).
         latency: i64,
         loss: f32,
-        /// Experimental input delay as (slots, ms); `None` when not available.
-        delay: Option<(i64, i64)>,
+        /// Experimental input delay in ms; `None` when not available.
+        delay_ms: Option<i64>,
     },
 }
 
@@ -38,7 +38,7 @@ pub fn lines(s: &Status) -> [String; 3] {
             area,
             latency,
             loss,
-            delay,
+            delay_ms,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -53,8 +53,8 @@ pub fn lines(s: &Status) -> [String; 3] {
                 "-- ms".into()
             };
             let whose = if *p2p { "Opponent" } else { "Server" };
-            let stats = match delay {
-                Some((slots, ms)) => format!("{lat}   {loss:.1}% loss   +{slots} ({ms} ms)"),
+            let stats = match delay_ms {
+                Some(ms) => format!("{lat}   {loss:.1}% loss   delay {ms} ms"),
                 None => format!("{lat}    {loss:.1}% loss"),
             };
             [head, format!("{whose}: {area}"), stats]
@@ -318,7 +318,7 @@ mod tests {
             area: "Tokyo, Japan".into(),
             latency: 182,
             loss: 2.5,
-            delay: None,
+            delay_ms: None,
         };
         assert_eq!(
             lines(&s),
@@ -340,8 +340,8 @@ mod tests {
             area: "Tokyo, Japan".into(),
             latency: 42,
             loss: 0.0,
-            delay: Some((28, 519)),
+            delay_ms: Some(519),
         };
-        assert_eq!(lines(&s)[2], "42 ms   0.0% loss   +28 (519 ms)".to_string());
+        assert_eq!(lines(&s)[2], "42 ms   0.0% loss   delay 519 ms".to_string());
     }
 }

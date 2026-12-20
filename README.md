@@ -58,9 +58,11 @@ The tool never accepts or declines anything itself, you decide in the game.
 - Measures the server's response time at match start from the game's own handshake, then the latency every second
   as a small live graph, with a GOOD / OK / FAR hint to help you accept or decline.
 - Computes packet loss (server/opponent to you) and prints a line when it moves by more than 4 points.
-- **Experimental:** estimates your accumulated *input delay* in a client-server match (in sequence "slots" and ms),
-  one line per minute. This is delay that builds up on your side when the engine waits at its periodic sync points,
-  and that a clean ping does not show. See "Reading the output" for the caveats.
+- **Experimental:** estimates your *input delay*, one line per minute, in both match types. In a client-server match
+  it is delay that builds up on your side when the engine waits at its periodic sync points (in sequence "slots" and
+  ms), which a clean ping does not show. In a peer-to-peer match there is no relay, so it measures the one-way delay
+  directly from the game's probe/reply packets and flags a one-sided inbound drop with flat round-trip (the lag-switch
+  signature). See "Reading the output" for the caveats.
 - Beeps when a match is found, so you can leave the window minimized.
 - Decodes the speed test the game runs before matchmaking: latency and loss to each Konami server it pings
   (`speed` command).
@@ -220,12 +222,23 @@ messages, so loss is counted per group, in the server/opponent → you direction
 of those packets, i.e. `1000/54 ≈ 18.5` ms. The figure is how far behind the server is in acknowledging your uploads
 compared with the match's least-delayed moment — the input delay that accumulates on the player who is on time while
 the engine waits at its ~120 s sync points for a late participant. `peak` is the worst moment in that minute (a sync
-pause shows up as a short spike). It is reported only for client-server matches, and only when the decoded sequence
-advances at the expected rate; otherwise it is hidden.
+pause shows up as a short spike). It is reported only when the decoded sequence advances at the expected rate;
+otherwise it is hidden.
 
-Caveats: this is an *estimate* from reverse-engineered, undocumented header counters. The ranking (when and how much
-it grows) is reliable; the absolute milliseconds depend on the chosen zero and are approximate. The fields are not
-published by Konami and may break with any game update, in which case the line simply stops appearing.
+**`input delay M ms` + `opp stream`** (peer-to-peer, experimental) is the counterpart for P2P matches, e.g.
+`12:41  input delay 96 ms (peak 180) · opp stream: loss 1.2%, 0 holds, 0 dup`. There is no relay and no sync-point
+accumulation in P2P, so this is the one-way input delay measured directly from the game's own probe/reply packets —
+the round-trip time net of the delay your opponent reports holding — not a slot count. The `opp stream` figures are
+the health of the packets coming *from your opponent to you*: packet loss, stalls (`holds`), duplicates and starvation
+signals. If loss is one-sided while the round-trip stays flat, you also get a `one-sided loss … round-trip flat
+(possible lag switch)` alert: real congestion delays packets, so a clean round-trip during a loss burst points to a
+deliberate inbound drop rather than a bad path.
+
+Caveats: both figures are *estimates* from reverse-engineered, undocumented header counters. For the client-server
+metric the ranking (when and how much it grows) is reliable while the absolute milliseconds depend on the chosen zero
+and are approximate; the P2P metric reads the delay more directly but has not yet been validated against a recorded
+real P2P capture. The fields are not published by Konami and may break with any game update, in which case the line
+simply stops appearing.
 
 **End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a one-line summary. A
 match that ends within 60 s was most likely declined or cancelled. In client-server it can also mean the game switched
