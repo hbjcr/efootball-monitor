@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.4 — 2026-12-20
 
 * Experimental input-delay metric for **peer-to-peer** matches, the counterpart of the client-server metric: in P2P
   there is no relay and no sync-point accumulation, so it instead measures the one-way input delay directly from the
@@ -8,8 +8,19 @@
   the opponent's inbound stream — loss, stalls (holds), duplicates and starvation signals. Shown once a minute, in the
   live status line, the end-of-match summary and the overlay; the same two `matchlogs.csv` columns are reused. It also
   raises a `one-sided loss … round-trip flat` alert, the signature of a deliberate inbound drop (lag switch) rather
-  than real congestion. Self-disables if the packet rate does not look like a live P2P match. Not yet validated against
-  a recorded real P2P capture — confirm on a `--record`ed PvP match.
+  than real congestion. Self-disables if the packet rate does not look like a live P2P match. Validated against real
+  P2P captures (the decode matches an independent reference decoder); note it surfaces network-side manipulation only —
+  a receive-side or engine-state cheat can still be packet-invisible from a single vantage point.
+* Full-resolution inter-arrival **jitter** metric for the inbound stream (both modes): per-minute jitter (p90−p50 of
+  inter-arrival gaps), the p99 tail, a count of sub-hold "micro-stalls" (35–70 ms gaps that slip under the 70 ms hold
+  detector), and a "bunched" fraction (back-to-back arrivals = catch-up after a hold-release). The micro-stall +
+  bunching combination is the fingerprint of a brief hold-and-release throttle that a smoothed average hides. Timing
+  only, so it works despite the encrypted payload.
+* Fix: the first packet group of a match is no longer counted as loss. It always starts before capture does, so its
+  partial fill was reported as phantom loss (e.g. a `worst loss 63.7%` on an otherwise clean match); loss is now
+  measured only over groups seen start to end, in both the P2P and client-server paths.
+* Added `tools/` capture-forensics scripts (the P2P and client-server stream decoders plus ack/rate/payload/entropy
+  analyzers) used to investigate and validate the metrics above. Not part of the binary.
 
 ## 0.1.0-beta.3 — 2026-12-19
 
