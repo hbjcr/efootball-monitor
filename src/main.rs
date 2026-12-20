@@ -8,6 +8,7 @@
 mod capture_file;
 mod cloud;
 mod cloud_ranges;
+mod delay;
 mod geo;
 mod monitor;
 mod overlay;

@@ -164,6 +164,10 @@ pub struct Monitor {
     probe_ticks: u32,
     /// Current time: the last packet timestamp or tick, whichever is later.
     now: Micros,
+    /// Experimental: one-sided input-delay accumulation (client-server only).
+    delay: crate::delay::DelayTracker,
+    /// Start of the current input-delay recap period (match time).
+    delay_recap_start: Micros,
     /// Matches finished so far.
     pub finished: Vec<MatchSummary>,
     /// Always-on-top window (`--overlay`).
@@ -192,6 +196,8 @@ impl Monitor {
             in_spike: false,
             probe_ticks: 0,
             now: 0,
+            delay: crate::delay::DelayTracker::new(),
+            delay_recap_start: 0,
             finished: Vec::new(),
             overlay: None,
         }
@@ -279,6 +285,16 @@ impl Monitor {
             self.last_p2p = ts;
             self.p2p_handler(&src, p.sport, &dst, p.dport, p.payload, ts);
         }
+        // Upload game data carries the client sequence for the input-delay metric.
+        // Its message type varies per match, so it is matched by flow (local ->
+        // the current relay server) rather than by type.
+        if self.psp.active
+            && self.is_local(&src)
+            && dst == self.info.ip
+            && p.dport == self.info.port
+        {
+            self.delay.on_upload(p.payload, ts);
+        }
     }
 
     fn speed_handler(
@@ -320,6 +336,7 @@ impl Monitor {
                 }
             }
             0xf188 if !src_local => {
+                self.delay_on_download(d, ts);
                 let Some(&g) = d.get(9) else { return };
                 if !self.psp.active {
                     self.psp.active = true;
@@ -469,6 +486,10 @@ impl Monitor {
         p2p: bool,
         delay: i64,
     ) {
+        if !self.info.active {
+            self.delay.reset(p2p);
+            self.delay_recap_start = 0;
+        }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
             out(format!(
@@ -651,6 +672,30 @@ impl Monitor {
         self.recap_loss = self.info.loss;
     }
 
+    /// Updates the input-delay tracker from a server game packet and prints a
+    /// permanent recap line once per minute of match time. Packet-driven, so it
+    /// also works in replay (where there is no active latency probe).
+    fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
+        self.delay.on_download(d);
+        if !self.delay.valid() {
+            return;
+        }
+        if self.delay_recap_start == 0 {
+            self.delay_recap_start = ts;
+        }
+        if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
+            let cur_s = self.delay.cur_slots();
+            let peak_s = self.delay.take_period_peak();
+            out(format!(
+                "  {DIM}{}{RESET}  input delay +{cur_s} slots ({} ms), peak +{peak_s} ({} ms)\n",
+                fmt_hm(ts),
+                self.delay.cur_ms(),
+                crate::delay::slots_to_ms(peak_s),
+            ));
+            self.delay_recap_start = ts;
+        }
+    }
+
     fn draw_status(&self) {
         if !self.info.active || self.graph.is_empty() {
             return;
@@ -663,8 +708,17 @@ impl Monitor {
             }
             None => String::new(),
         };
+        let delay = if self.delay.valid() {
+            format!(
+                "  {DIM}delay{RESET} +{} ({} ms)",
+                self.delay.cur_slots(),
+                self.delay.cur_ms()
+            )
+        } else {
+            String::new()
+        };
         status_line(&format!(
-            "  ping {} {}  {range}  loss {:.1}%  {}",
+            "  ping {} {}  {range}  loss {:.1}%{delay}  {}",
             sparkline(&self.graph),
             fmt_ms(last),
             i.loss,
@@ -697,8 +751,17 @@ impl Monitor {
             } else {
                 "ping n/a".into()
             };
+            let delay = if self.delay.valid() {
+                format!(
+                    " - peak input delay +{} slots ({} ms)",
+                    self.delay.peak_slots(),
+                    self.delay.peak_ms()
+                )
+            } else {
+                String::new()
+            };
             out(format!(
-                "  Match over - {} - {ping} - worst loss {:.1}%\n",
+                "  Match over - {} - {ping} - worst loss {:.1}%{delay}\n",
                 fmt_duration(elapsed),
                 i.max_loss
             ));
@@ -734,7 +797,7 @@ impl Monitor {
         };
         let mut text = String::new();
         if !path.exists() {
-            text.push_str("MatchTime,IP,Port,Region,MatchMode,Provider,MatchDuration,InitialDelay(ms),MinDelay(ms),AvgDelay(ms),MaxDelay(ms),MaxLossRate\n");
+            text.push_str("MatchTime,IP,Port,Region,MatchMode,Provider,MatchDuration,InitialDelay(ms),MinDelay(ms),AvgDelay(ms),MaxDelay(ms),MaxLossRate,MaxInputDelay(slots),MaxInputDelay(ms)\n");
         }
         text.push_str(&self.csv_row(elapsed));
         text.push('\n');
@@ -745,8 +808,16 @@ impl Monitor {
 
     pub fn csv_row(&self, elapsed: i64) -> String {
         let i = &self.info;
+        let (delay_slots, delay_ms) = if self.delay.valid() {
+            (
+                self.delay.peak_slots().to_string(),
+                self.delay.peak_ms().to_string(),
+            )
+        } else {
+            (String::new(), String::new())
+        };
         format!(
-            "{},{},{},{},{},{},{:02}:{:02}:{:02},{},{},{},{},{:.1}%",
+            "{},{},{},{},{},{},{:02}:{:02}:{:02},{},{},{},{},{:.1}%,{},{}",
             fmt_full(i.start),
             i.ip,
             i.port,
@@ -764,7 +835,9 @@ impl Monitor {
             i.min,
             i.avg,
             i.max,
-            i.max_loss
+            i.max_loss,
+            delay_slots,
+            delay_ms
         )
     }
 
