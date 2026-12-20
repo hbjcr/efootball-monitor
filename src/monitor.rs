@@ -130,6 +130,9 @@ struct P2pStats {
     zero_v4: u32,
     zero_v6: u32,
     stun_ticks: u32,
+    // The first group we observe started before capture did, so it is always
+    // partial; skip its loss calc and only count groups seen start-to-end.
+    baseline_done: bool,
 }
 
 #[derive(Default)]
@@ -138,6 +141,8 @@ struct PspStats {
     e660_ts: Micros,
     group: u8,
     group_count: i32,
+    // See P2pStats::baseline_done — the first group is partial.
+    baseline_done: bool,
 }
 
 pub struct Monitor {
@@ -373,13 +378,18 @@ impl Monitor {
                     self.psp.group_count += 1;
                 } else {
                     let prev = self.psp.group_count;
-                    let rate = (256 - prev) as f32 / 256.0 * 100.0;
-                    if prev > 10 {
-                        self.info.loss = rate;
-                        self.update_match_info(0, rate);
-                        if (self.psp_loss_prev - rate).abs() > 4.0 && self.info.active {
-                            self.loss_alert(ts, rate, self.psp_loss_prev);
-                            self.psp_loss_prev = rate;
+                    if !self.psp.baseline_done {
+                        // First group started before we did; don't count it as loss.
+                        self.psp.baseline_done = true;
+                    } else {
+                        let rate = (256 - prev) as f32 / 256.0 * 100.0;
+                        if prev > 10 {
+                            self.info.loss = rate;
+                            self.update_match_info(0, rate);
+                            if (self.psp_loss_prev - rate).abs() > 4.0 && self.info.active {
+                                self.loss_alert(ts, rate, self.psp_loss_prev);
+                                self.psp_loss_prev = rate;
+                            }
                         }
                     }
                     self.psp.group = g;
@@ -459,14 +469,19 @@ impl Monitor {
         let Some(&g) = d.get(2) else { return };
         if self.p2p.group != Some(g) {
             if self.p2p.group.is_some() {
-                let received = self.p2p.group_count;
-                let rate = (256 - received) as f32 * 100.0 / 256.0;
-                if received > 10 {
-                    self.info.loss = rate;
-                    self.update_match_info(0, rate);
-                    if (rate - self.p2p_loss_prev).abs() > 4.0 && self.info.active {
-                        self.loss_alert(self.now, rate, self.p2p_loss_prev);
-                        self.p2p_loss_prev = rate;
+                if !self.p2p.baseline_done {
+                    // First group started before we did; don't count it as loss.
+                    self.p2p.baseline_done = true;
+                } else {
+                    let received = self.p2p.group_count;
+                    let rate = (256 - received) as f32 * 100.0 / 256.0;
+                    if received > 10 {
+                        self.info.loss = rate;
+                        self.update_match_info(0, rate);
+                        if (rate - self.p2p_loss_prev).abs() > 4.0 && self.info.active {
+                            self.loss_alert(self.now, rate, self.p2p_loss_prev);
+                            self.p2p_loss_prev = rate;
+                        }
                     }
                 }
             }
