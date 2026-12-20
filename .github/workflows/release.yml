@@ -1,8 +1,18 @@
 name: Release
 
+# Builds the binary natively on each platform and attaches the archives to the
+# GitHub release. Runs when a v* tag is pushed, when a release is published from
+# the web UI (the tag created there does not emit a push event), or on demand.
 on:
   push:
-    tags: ["v*"]
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release (e.g. v1.0.0)
+        required: true
 
 permissions:
   contents: write
@@ -14,20 +24,26 @@ env:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: efootball-monitor-windows-x64.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            archive: efootball-monitor-linux-x64.tar.gz
+            name: linux-x86_64
           - os: macos-latest
             target: aarch64-apple-darwin
-            archive: efootball-monitor-macos-arm64.tar.gz
+            name: macos-arm64
+          - os: macos-13
+            target: x86_64-apple-darwin
+            name: macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -41,21 +57,48 @@ jobs:
           Invoke-WebRequest $env:NPCAP_SDK_URL -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath npcap-sdk
           "LIBPCAP_LIBDIR=$PWD\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          dir="efootball-monitor-${{ matrix.name }}"
+          mkdir "$dir"
+          cp "target/${{ matrix.target }}/release/efootball-monitor" "$dir/"
+          cp README.md CHANGELOG.md "$dir/" 2>/dev/null || true
+          cp LICENSE-MIT LICENSE-APACHE "$dir/" 2>/dev/null || true
+          tar czf "$dir.tar.gz" "$dir"
+          echo "ASSET=$dir.tar.gz" >> "$GITHUB_ENV"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/efootball-monitor.exe, README.md, README.fr.md, LICENSE-MIT, LICENSE-APACHE dist/
-          Compress-Archive dist/* ${{ matrix.archive }}
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir dist
-          cp target/${{ matrix.target }}/release/efootball-monitor README.md README.fr.md LICENSE-MIT LICENSE-APACHE dist/
-          tar -czf ${{ matrix.archive }} -C dist .
-      - uses: softprops/action-gh-release@v2
+          $dir = "efootball-monitor-${{ matrix.name }}"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\efootball-monitor.exe" "$dir\"
+          Copy-Item README.md,CHANGELOG.md "$dir\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          "ASSET=$dir.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: ${{ matrix.archive }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: ${{ matrix.name }}
+          path: ${{ env.ASSET }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish binaries to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
