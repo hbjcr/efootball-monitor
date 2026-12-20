@@ -324,10 +324,13 @@ mod tests {
             d.on_download(&dn(frozen_ack));
         }
         for _ in 0..SMOOTH * 2 {
-            ts += 18_518;
             d.on_download(&dn(frozen_ack));
         }
-        assert_eq!(d.cur_slots(), 40, "40-packet ack stall => 40 slots of delay");
+        assert_eq!(
+            d.cur_slots(),
+            40,
+            "40-packet ack stall => 40 slots of delay"
+        );
         assert_eq!(d.cur_ms(), slots_to_ms(40));
         assert!(d.peak_slots() >= 40);
     }
@@ -359,7 +362,11 @@ mod tests {
             d.on_download(&dn(ack));
         }
         assert!(d.valid());
-        assert_eq!(d.cur_slots(), 0, "wraparound must not create spurious delay");
+        assert_eq!(
+            d.cur_slots(),
+            0,
+            "wraparound must not create spurious delay"
+        );
     }
 
     #[test]

@@ -253,7 +253,11 @@ impl Monitor {
             return;
         }
         let delay_txt = if !i.p2p && self.delay.valid() {
-            format!(" delay +{} ({}ms)", self.delay.cur_slots(), self.delay.cur_ms())
+            format!(
+                " delay +{} ({}ms)",
+                self.delay.cur_slots(),
+                self.delay.cur_ms()
+            )
         } else {
             String::new()
         };
