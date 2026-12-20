@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Experimental input-delay metric for client-server matches: estimates the one-sided input delay that accumulates at
+  the engine's ~120 s sync points (which a clean ping does not reveal), in sequence slots and milliseconds. Shown once
+  a minute, in the live status line, and in the end-of-match summary; two columns added to `matchlogs.csv`. Decoded
+  from reverse-engineered header counters (client sequence and the server's ack of it) and self-disables if the
+  decode does not match the traffic. See the README for the method and caveats.
+
 ## 0.1.0-beta.2 — 2026-11-09
 
 * New terminal display: one block per match with a GOOD / OK / FAR hint (`--max-ping`), a live ping graph on a

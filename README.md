@@ -58,6 +58,9 @@ The tool never accepts or declines anything itself, you decide in the game.
 - Measures the server's response time at match start from the game's own handshake, then the latency every second
   as a small live graph, with a GOOD / OK / FAR hint to help you accept or decline.
 - Computes packet loss (server/opponent to you) and prints a line when it moves by more than 4 points.
+- **Experimental:** estimates your accumulated *input delay* in a client-server match (in sequence "slots" and ms),
+  one line per minute. This is delay that builds up on your side when the engine waits at its periodic sync points,
+  and that a clean ping does not show. See "Reading the output" for the caveats.
 - Beeps when a match is found, so you can leave the window minimized.
 - Decodes the speed test the game runs before matchmaking: latency and loss to each Konami server it pings
   (`speed` command).
@@ -212,6 +215,18 @@ keep-alive messages the game exchanges with the opponent.
 **`! packet loss x% (was y%)`** shows up when loss changes by more than 4 points. The game sends data in groups of 256
 messages, so loss is counted per group, in the server/opponent → you direction.
 
+**`input delay +N slots (M ms)`** (client-server, experimental) shows once a minute, e.g.
+`12:41  input delay +28 slots (519 ms), peak +34 (630 ms)`. The game sends ~54 packets/s each way; one "slot" is one
+of those packets, i.e. `1000/54 ≈ 18.5` ms. The figure is how far behind the server is in acknowledging your uploads
+compared with the match's least-delayed moment — the input delay that accumulates on the player who is on time while
+the engine waits at its ~120 s sync points for a late participant. `peak` is the worst moment in that minute (a sync
+pause shows up as a short spike). It is reported only for client-server matches, and only when the decoded sequence
+advances at the expected rate; otherwise it is hidden.
+
+Caveats: this is an *estimate* from reverse-engineered, undocumented header counters. The ranking (when and how much
+it grows) is reliable; the absolute milliseconds depend on the chosen zero and are approximate. The fields are not
+published by Konami and may break with any game update, in which case the line simply stops appearing.
+
 **End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a one-line summary. A
 match that ends within 60 s was most likely declined or cancelled. In client-server it can also mean the game switched
 to TCP, which the tool can't see.
@@ -225,7 +240,10 @@ IP addresses are hidden by default (handy when streaming). Use `--show-ip` to se
 
 One line per match longer than 90 s:
 
-`MatchTime, IP, Port, Region, MatchMode, Provider, MatchDuration, InitialDelay(ms), MinDelay(ms), AvgDelay(ms), MaxDelay(ms), MaxLossRate`
+`MatchTime, IP, Port, Region, MatchMode, Provider, MatchDuration, InitialDelay(ms), MinDelay(ms), AvgDelay(ms), MaxDelay(ms), MaxLossRate, MaxInputDelay(slots), MaxInputDelay(ms)`
+
+The two `MaxInputDelay` columns are the experimental input-delay peak (see "Reading the output"); they are blank for
+peer-to-peer matches and when the metric could not be decoded.
 
 ## Recording and sharing a session
 
