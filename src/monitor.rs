@@ -168,6 +168,10 @@ pub struct Monitor {
     delay: crate::delay::DelayTracker,
     /// Start of the current input-delay recap period (match time).
     delay_recap_start: Micros,
+    /// Experimental: input delay and stream manipulation (peer-to-peer only).
+    p2p_delay: crate::p2p_delay::P2pDelay,
+    /// Start of the current peer-to-peer recap period (match time).
+    p2p_delay_recap_start: Micros,
     /// Matches finished so far.
     pub finished: Vec<MatchSummary>,
     /// Always-on-top window (`--overlay`).
@@ -198,6 +202,8 @@ impl Monitor {
             now: 0,
             delay: crate::delay::DelayTracker::new(),
             delay_recap_start: 0,
+            p2p_delay: crate::p2p_delay::P2pDelay::new(),
+            p2p_delay_recap_start: 0,
             finished: Vec::new(),
             overlay: None,
         }
@@ -229,6 +235,18 @@ impl Monitor {
         }
     }
 
+    /// Experimental input delay in ms for the overlay: added delay (client-server)
+    /// or probe round-trip net of the opponent's hold (peer-to-peer).
+    fn overlay_delay_ms(&self) -> Option<i64> {
+        if self.info.p2p {
+            self.p2p_delay
+                .have_delay()
+                .then(|| self.p2p_delay.cur_delay_ms())
+        } else {
+            self.delay.valid().then(|| self.delay.cur_ms())
+        }
+    }
+
     pub fn update_overlay(&self) {
         let i = &self.info;
         if let Some(o) = &self.overlay {
@@ -242,24 +260,15 @@ impl Monitor {
                 area: i.area.clone(),
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
-                delay: if !i.p2p && self.delay.valid() {
-                    Some((self.delay.cur_slots(), self.delay.cur_ms()))
-                } else {
-                    None
-                },
+                delay_ms: self.overlay_delay_ms(),
             });
         }
         if self.cfg.overlay_file.is_none() {
             return;
         }
-        let delay_txt = if !i.p2p && self.delay.valid() {
-            format!(
-                " delay +{} ({}ms)",
-                self.delay.cur_slots(),
-                self.delay.cur_ms()
-            )
-        } else {
-            String::new()
+        let delay_txt = match self.overlay_delay_ms() {
+            Some(ms) => format!(" delay {ms}ms"),
+            None => String::new(),
         };
         let elapsed = (self.now - i.start) / 1_000_000;
         let mode = if i.p2p { "peer-peer" } else { "client-server" };
@@ -386,8 +395,11 @@ impl Monitor {
     fn p2p_handler(&mut self, src: &str, sport: u16, dst: &str, dport: u16, d: &[u8], ts: Micros) {
         match u16::from_be_bytes([d[0], d[1]]) {
             0x0000 => {
-                if !self.is_local(src) {
+                if self.is_local(src) {
+                    self.p2p_delay.on_out(d, ts);
+                } else {
                     self.handle_game_data(src, sport, dst, dport, d, ts);
+                    self.p2p_delay_on_in(d, ts);
                 }
             }
             0x080b | 0x090b => {
@@ -504,6 +516,8 @@ impl Monitor {
         if !self.info.active {
             self.delay.reset(p2p);
             self.delay_recap_start = 0;
+            self.p2p_delay.reset(p2p);
+            self.p2p_delay_recap_start = 0;
         }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
@@ -711,6 +725,45 @@ impl Monitor {
         }
     }
 
+    /// Updates the peer-to-peer tracker from an opponent game packet and prints a
+    /// per-minute line (input delay + opponent-stream health), plus an alert for
+    /// one-sided loss with a flat round-trip. Packet-driven, so it works in replay.
+    fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
+        self.p2p_delay.on_in(d, ts);
+        if self.p2p_delay_recap_start == 0 {
+            self.p2p_delay_recap_start = ts;
+        }
+        if (ts - self.p2p_delay_recap_start) / 1_000_000 < RECAP_SECS {
+            return;
+        }
+        let s = self.p2p_delay.take_period();
+        let delay = match (s.delay_ms, s.peak_ms) {
+            (Some(d), Some(p)) => format!("input delay {d} ms (peak {p})"),
+            _ => "input delay --".to_string(),
+        };
+        let mut extra = format!("opp stream: loss {:.1}%", s.loss_pct);
+        if s.holds > 0 {
+            extra += &format!(", {} holds", s.holds);
+        }
+        if s.dups > 0 {
+            extra += &format!(", {} dup", s.dups);
+        }
+        if s.starvations > 0 {
+            extra += &format!(", {} starve", s.starvations);
+        }
+        out(format!(
+            "  {DIM}{}{RESET}  {delay}  ·  {extra}\n",
+            fmt_hm(ts)
+        ));
+        if s.drop_with_flat_rtt {
+            out(format!(
+                "  {YELLOW}!{RESET} {} one-sided loss {:.1}% on opponent's stream, round-trip flat (possible lag switch)\n",
+                fmt_hm(ts), s.loss_pct
+            ));
+        }
+        self.p2p_delay_recap_start = ts;
+    }
+
     fn draw_status(&self) {
         if !self.info.active || self.graph.is_empty() {
             return;
@@ -723,7 +776,13 @@ impl Monitor {
             }
             None => String::new(),
         };
-        let delay = if self.delay.valid() {
+        let delay = if i.p2p {
+            if self.p2p_delay.have_delay() {
+                format!("  {DIM}delay{RESET} {} ms", self.p2p_delay.cur_delay_ms())
+            } else {
+                String::new()
+            }
+        } else if self.delay.valid() {
             format!(
                 "  {DIM}delay{RESET} +{} ({} ms)",
                 self.delay.cur_slots(),

@@ -61,6 +61,25 @@ After 100 game-data messages from the peer, the session is considered started an
 `0x080b`/`0x090b` from other addresses are ignored). Packet loss is computed per group as above. The match is over
 after **3 s** without peer-to-peer messages.
 
+### Game-data layout (input delay, experimental)
+
+Within a `0x0000` game-data packet the monitor reads the following fields to estimate input delay in P2P. These are
+reverse-engineered and undocumented; treat them as best-effort. Byte 2 (the group id above) is the high byte of a
+16-bit sequence at bytes 2–3.
+
+| Field | Bytes | Meaning |
+|---|---|---|
+| sequence | 2–3 | +1 per packet, ~54 pkt/s (byte 2 = group id) |
+| flags | 4 | `0x80` = timing probe, `0x40` = probe reply |
+| starvation | 5 | 100 ms units since the sender last received a peer frame |
+| echoed seq | 7–8 | (reply only) the probed sequence being answered |
+| hold ms | 9–10 | (reply only) how long the responder held before replying |
+
+Input delay = the round-trip of our outgoing probe (`0x80`) until its matching reply (`0x40`), **minus** the hold the
+opponent reports in bytes 9–10 — i.e. the one-way time the opponent's frames owe to the path rather than to their own
+processing. The inbound sequence (bytes 2–3, unwrapped) gives per-period loss, stalls (arrival gap > 70 ms), and
+duplicates; `0x40`-less one-sided loss with a flat round-trip is flagged as a possible lag switch.
+
 ## In-game speed test
 
 Before matchmaking the game measures its latency to many servers.

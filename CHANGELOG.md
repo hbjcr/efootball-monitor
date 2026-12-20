@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+* Experimental input-delay metric for **peer-to-peer** matches, the counterpart of the client-server metric: in P2P
+  there is no relay and no sync-point accumulation, so it instead measures the one-way input delay directly from the
+  game's own probe/reply packets (round-trip time net of the delay the opponent reports holding), plus the health of
+  the opponent's inbound stream — loss, stalls (holds), duplicates and starvation signals. Shown once a minute, in the
+  live status line, the end-of-match summary and the overlay; the same two `matchlogs.csv` columns are reused. It also
+  raises a `one-sided loss … round-trip flat` alert, the signature of a deliberate inbound drop (lag switch) rather
+  than real congestion. Self-disables if the packet rate does not look like a live P2P match. Not yet validated against
+  a recorded real P2P capture — confirm on a `--record`ed PvP match.
+
 ## 0.1.0-beta.3 — 2026-12-19
 
 * Experimental input-delay metric for client-server matches: estimates the one-sided input delay that accumulates at

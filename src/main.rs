@@ -12,6 +12,7 @@ mod delay;
 mod geo;
 mod monitor;
 mod overlay;
+mod p2p_delay;
 mod packet;
 mod probe;
 mod replay;
