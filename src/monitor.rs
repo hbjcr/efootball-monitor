@@ -177,6 +177,8 @@ pub struct Monitor {
     p2p_delay: crate::p2p_delay::P2pDelay,
     /// Start of the current peer-to-peer recap period (match time).
     p2p_delay_recap_start: Micros,
+    /// Full-resolution inter-arrival jitter of the inbound stream (both modes).
+    jitter: crate::jitter::Jitter,
     /// Matches finished so far.
     pub finished: Vec<MatchSummary>,
     /// Always-on-top window (`--overlay`).
@@ -209,6 +211,7 @@ impl Monitor {
             delay_recap_start: 0,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
+            jitter: crate::jitter::Jitter::default(),
             finished: Vec::new(),
             overlay: None,
         }
@@ -533,6 +536,7 @@ impl Monitor {
             self.delay_recap_start = 0;
             self.p2p_delay.reset(p2p);
             self.p2p_delay_recap_start = 0;
+            self.jitter = crate::jitter::Jitter::default();
         }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
@@ -721,6 +725,7 @@ impl Monitor {
     /// also works in replay (where there is no active latency probe).
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
         self.delay.on_download(d);
+        self.jitter.on_in(ts);
         if !self.delay.valid() {
             return;
         }
@@ -730,8 +735,9 @@ impl Monitor {
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
             let cur_s = self.delay.cur_slots();
             let peak_s = self.delay.take_period_peak();
+            let jit = self.jitter_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay +{cur_s} slots ({} ms), peak +{peak_s} ({} ms)\n",
+                "  {DIM}{}{RESET}  input delay +{cur_s} slots ({} ms), peak +{peak_s} ({} ms){jit}\n",
                 fmt_hm(ts),
                 self.delay.cur_ms(),
                 crate::delay::slots_to_ms(peak_s),
@@ -740,11 +746,35 @@ impl Monitor {
         }
     }
 
+    /// Formats the inbound-stream jitter for the current recap period, or "" if
+    /// there were too few samples. Timing-only, so it survives the encrypted
+    /// payload and works in both match modes.
+    fn jitter_clause(&mut self) -> String {
+        match self.jitter.take_period() {
+            Some(j) => {
+                let mut s = format!("  ·  jitter ±{:.1} ms (p99 {:.0})", j.jitter_ms, j.p99_ms);
+                if j.micro_stalls > 0 {
+                    s += &format!(
+                        ", {} micro-stall{}",
+                        j.micro_stalls,
+                        if j.micro_stalls == 1 { "" } else { "s" }
+                    );
+                }
+                if j.bunch_pct >= 3.0 {
+                    s += &format!(", {:.0}% bunched", j.bunch_pct);
+                }
+                s
+            }
+            None => String::new(),
+        }
+    }
+
     /// Updates the peer-to-peer tracker from an opponent game packet and prints a
     /// per-minute line (input delay + opponent-stream health), plus an alert for
     /// one-sided loss with a flat round-trip. Packet-driven, so it works in replay.
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
         self.p2p_delay.on_in(d, ts);
+        self.jitter.on_in(ts);
         if self.p2p_delay_recap_start == 0 {
             self.p2p_delay_recap_start = ts;
         }
@@ -766,8 +796,9 @@ impl Monitor {
         if s.starvations > 0 {
             extra += &format!(", {} starve", s.starvations);
         }
+        let jit = self.jitter_clause();
         out(format!(
-            "  {DIM}{}{RESET}  {delay}  ·  {extra}\n",
+            "  {DIM}{}{RESET}  {delay}  ·  {extra}{jit}\n",
             fmt_hm(ts)
         ));
         if s.drop_with_flat_rtt {
