@@ -6,3 +6,6 @@ overlap.txt
 # IP2Location databases are downloaded by each user (license: CC BY-SA 4.0)
 *.BIN
 *.bin
+# Python bytecode from the tools/ scripts
+__pycache__/
+*.pyc
