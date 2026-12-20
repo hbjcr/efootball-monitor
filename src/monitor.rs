@@ -242,24 +242,35 @@ impl Monitor {
                 area: i.area.clone(),
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
+                delay: if !i.p2p && self.delay.valid() {
+                    Some((self.delay.cur_slots(), self.delay.cur_ms()))
+                } else {
+                    None
+                },
             });
         }
         if self.cfg.overlay_file.is_none() {
             return;
         }
+        let delay_txt = if !i.p2p && self.delay.valid() {
+            format!(" delay +{} ({}ms)", self.delay.cur_slots(), self.delay.cur_ms())
+        } else {
+            String::new()
+        };
         let elapsed = (self.now - i.start) / 1_000_000;
         let mode = if i.p2p { "peer-peer" } else { "client-server" };
         if elapsed < 91 {
             self.write_overlay(&format!(
-                "{} {}:{} {}ms {:.1}%loss\n{}",
-                mode, i.ip, i.port, i.current, i.loss, i.area
+                "{} {}:{} {}ms {:.1}%loss{}\n{}",
+                mode, i.ip, i.port, i.current, i.loss, delay_txt, i.area
             ));
         } else {
             self.write_overlay(&format!(
-                "{}  {}ms {:.1}% ",
+                "{}  {}ms {:.1}%{} ",
                 self.geo.city(&i.ip),
                 i.current,
-                i.loss
+                i.loss,
+                delay_txt
             ));
         }
     }

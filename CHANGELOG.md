@@ -1,13 +1,14 @@
 # Changelog
 
-## 1.0.0 — 2026-12-19
+## 0.1.0-beta.3 — 2026-12-19
 
-* First stable release.
 * Experimental input-delay metric for client-server matches: estimates the one-sided input delay that accumulates at
   the engine's ~120 s sync points (which a clean ping does not reveal), in sequence slots and milliseconds. Shown once
-  a minute, in the live status line, and in the end-of-match summary; two columns added to `matchlogs.csv`. Decoded
-  from reverse-engineered header counters (client sequence and the server's ack of it) and self-disables if the
-  decode does not match the traffic. See the README for the method and caveats.
+  a minute, in the live status line, in the end-of-match summary, and in the overlay (window and OBS text file); two
+  columns added to `matchlogs.csv`. Decoded from reverse-engineered header counters (client sequence and the server's
+  ack of it) and self-disables if the decode does not match the traffic. See the README for the method and caveats.
+* Release workflow: builds the binary natively for linux-x64, macos-arm64 and windows-x64 and attaches the archives to
+  the GitHub release on a version tag (or a published release).
 
 ## 0.1.0-beta.2 — 2026-11-09
 
