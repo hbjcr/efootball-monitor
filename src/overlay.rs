@@ -15,11 +15,15 @@ pub enum Status {
         provider: String,
         /// Country-Region-City, or the cloud region when unknown.
         area: String,
+        /// Opponent/server IP, shown next to the area.
+        ip: String,
         /// Latest latency in ms (initial latency until the first sample).
         latency: i64,
         loss: f32,
         /// Experimental input delay in ms; `None` when not available.
         delay_ms: Option<i64>,
+        /// Accumulated lag this match in ms; `None` when not tracked yet.
+        lag_ms: Option<i64>,
     },
 }
 
@@ -27,12 +31,12 @@ pub enum Status {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// A transient event lit as a fading dot in the overlay ("Christmas lights").
+/// A transient event shown as a fading text notification in the overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flash {
     /// Inbound stream stalled (>70 ms gap).
     Hold,
-    /// Opponent's client reports it is not receiving our frames.
+    /// Our client reports it is not receiving the opponent's frames.
     Starve,
     /// Input-delay spike well above the match baseline.
     Spike,
@@ -41,7 +45,7 @@ pub enum Flash {
 }
 
 impl Flash {
-    /// Bulb color as 0xRRGGBB.
+    /// Text color as 0xRRGGBB.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rgb(self) -> u32 {
         match self {
@@ -49,6 +53,17 @@ impl Flash {
             Flash::Starve => 0xfb923c, // orange
             Flash::Spike => 0xf87171,  // red
             Flash::Bunch => 0x60a5fa,  // blue
+        }
+    }
+
+    /// Short label shown in the notification strip.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn label(self) -> &'static str {
+        match self {
+            Flash::Hold => "HOLD",
+            Flash::Starve => "STARVE",
+            Flash::Spike => "SPIKE",
+            Flash::Bunch => "BURST",
         }
     }
 }
@@ -66,9 +81,11 @@ pub fn lines(s: &Status) -> [String; 3] {
             p2p,
             provider,
             area,
+            ip,
             latency,
             loss,
             delay_ms,
+            lag_ms,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -83,11 +100,21 @@ pub fn lines(s: &Status) -> [String; 3] {
                 "-- ms".into()
             };
             let whose = if *p2p { "Opponent" } else { "Server" };
-            let stats = match delay_ms {
+            let who = if ip.is_empty() {
+                format!("{whose}: {area}")
+            } else if area.is_empty() {
+                format!("{whose}: {ip}")
+            } else {
+                format!("{whose}: {area}  ·  {ip}")
+            };
+            let mut stats = match delay_ms {
                 Some(ms) => format!("{lat}   {loss:.1}% loss   delay {ms} ms"),
                 None => format!("{lat}    {loss:.1}% loss"),
             };
-            [head, format!("{whose}: {area}"), stats]
+            if let Some(ms) = lag_ms {
+                stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
+            }
+            [head, who, stats]
         }
     }
 }
@@ -154,8 +181,8 @@ mod win {
     const WIDTH: i32 = 380;
     const HEIGHT: i32 = 116;
     const WM_STATUS: u32 = WM_APP + 1;
-    /// How long an event dot takes to drift across and fade out (ms).
-    const FADE_MS: u128 = 1800;
+    /// How long an event notification stays up before it fades out (ms).
+    const FADE_MS: u128 = 2600;
 
     static HWND_: AtomicIsize = AtomicIsize::new(0);
     static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -392,29 +419,29 @@ mod win {
         );
         DeleteObject(tiny as _);
 
-        // Event lights: each event spawns bright at the right and drifts left,
-        // fading out over FADE_MS — the "Christmas lights" of live match health.
+        // Event notifications: each event appears as a text label (HOLD / STARVE
+        // / SPIKE / BURST) and fades out over FADE_MS. Newest on the left, older
+        // ones trailing to the right until they disappear.
         let ev = EVENTS.lock().unwrap().clone();
         if !ev.is_empty() {
             let now = Instant::now();
-            let x_new = WIDTH - 96;
-            let x_old = 18;
-            let span = (x_new - x_old) as f32;
-            let cy = HEIGHT - 20;
-            let r = 5;
-            for (t, kind) in &ev {
+            let nfont = font(14, FW_SEMIBOLD as i32);
+            let y = HEIGHT - 22;
+            let mut x = 18;
+            for (t, kind) in ev.iter().rev() {
                 let age = now.duration_since(*t).as_millis() as f32 / FADE_MS as f32;
                 if age >= 1.0 {
                     continue;
                 }
-                let x = x_new - (age * span) as i32;
-                let col = blend(kind.rgb(), 0x111827, age);
-                let br = CreateSolidBrush(colorref(col));
-                let old_br = SelectObject(hdc, br as _);
-                Ellipse(hdc, x - r, cy - r, x + r, cy + r);
-                SelectObject(hdc, old_br);
-                DeleteObject(br as _);
+                let col = blend(kind.rgb(), 0x111827, age * 0.85);
+                let label = kind.label();
+                text(hdc, x, y, label, nfont, col);
+                x += label.len() as i32 * 9 + 16;
+                if x > WIDTH - 90 {
+                    break;
+                }
             }
+            DeleteObject(nfont as _);
         }
         EndPaint(hwnd, &ps);
     }
@@ -430,9 +457,11 @@ mod tests {
             p2p: false,
             provider: "Google Cloud asia-northeast1".into(),
             area: "Tokyo, Japan".into(),
+            ip: String::new(),
             latency: 182,
             loss: 2.5,
             delay_ms: None,
+            lag_ms: None,
         };
         assert_eq!(
             lines(&s),
@@ -452,10 +481,38 @@ mod tests {
             p2p: false,
             provider: String::new(),
             area: "Tokyo, Japan".into(),
+            ip: String::new(),
             latency: 42,
             loss: 0.0,
             delay_ms: Some(519),
+            lag_ms: None,
         };
         assert_eq!(lines(&s)[2], "42 ms   0.0% loss   delay 519 ms".to_string());
+    }
+
+    #[test]
+    fn match_lines_p2p_shows_ip_and_lag() {
+        let s = Status::Match {
+            p2p: true,
+            provider: String::new(),
+            area: "USA-Texas-Dallas".into(),
+            ip: "135.135.200.206".into(),
+            latency: 60,
+            loss: 0.0,
+            delay_ms: Some(92),
+            lag_ms: Some(16200),
+        };
+        let l = lines(&s);
+        assert_eq!(l[0], "PEER-TO-PEER");
+        assert_eq!(l[1], "Opponent: USA-Texas-Dallas  ·  135.135.200.206");
+        assert_eq!(l[2], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
+    }
+
+    #[test]
+    fn flash_labels() {
+        assert_eq!(Flash::Hold.label(), "HOLD");
+        assert_eq!(Flash::Starve.label(), "STARVE");
+        assert_eq!(Flash::Spike.label(), "SPIKE");
+        assert_eq!(Flash::Bunch.label(), "BURST");
     }
 }

@@ -28,6 +28,7 @@ const SMOOTH: usize = 12; // probes arrive ~every 5 s; smooth a few
 const STALL_MS: i64 = 70; // inbound arrival gap counted as a hold/stall
 const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burst
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
+const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
 const MAX_OUTSTANDING: usize = 256;
 
 fn u16be(d: &[u8], o: usize) -> Option<u16> {
@@ -65,6 +66,66 @@ pub struct P2pSummary {
     pub drop_with_flat_rtt: bool,
 }
 
+/// Match-wide signals used to name the opponent's most likely methods.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct P2pReport {
+    pub holds: u32,
+    pub starvations: u32,
+    pub spikes: u32,
+    pub bunches: u32,
+    pub cum_stall_ms: i64,
+    pub peak_ms: i64,
+    pub baseline_ms: i64,
+    pub worst_loss: f32,
+    pub lag_switch: bool,
+    pub have_delay: bool,
+}
+
+/// Name the opponent's most likely manipulation methods from a match report.
+///
+/// Returns one short line of evidence per finding, worst first. An empty vec
+/// means nothing in the packet stream looked manipulated (which does not rule
+/// out receive-side or engine cheats — those leave no network signature).
+pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<String> {
+    let mut v = Vec::new();
+    let mins = (duration_s.max(60) as f32) / 60.0;
+    // Repeated inbound stalls / accumulated lag: hold-and-release throttling.
+    if r.holds as f32 / mins >= 2.0 || r.cum_stall_ms >= 3000 {
+        let loss = if r.worst_loss < 1.0 {
+            "loss near zero".to_string()
+        } else {
+            format!("loss up to {:.1}%", r.worst_loss)
+        };
+        v.push(format!(
+            "Stream throttling (hold-and-release) - {} inbound stalls, ~{:.1}s of accumulated lag, {loss}",
+            r.holds,
+            r.cum_stall_ms as f32 / 1000.0,
+        ));
+    }
+    // Round-trip spikes far above the match's clean baseline: latency injection.
+    if r.spikes >= 2 || (r.peak_ms >= SPIKE_MS && r.peak_ms >= r.baseline_ms.max(1) * 3) {
+        v.push(format!(
+            "Injected latency spikes - input delay peaked at {} ms (baseline ~{} ms)",
+            r.peak_ms, r.baseline_ms,
+        ));
+    }
+    // Our client repeatedly reports it is not receiving their frames.
+    if r.starvations as f32 / mins >= 1.0 || r.starvations >= 10 {
+        v.push(format!(
+            "Frame starvation - your client reported not receiving their frames {} times (they withhold their outbound stream)",
+            r.starvations,
+        ));
+    }
+    // One-sided loss with a flat round-trip: lag switch / deliberate drops.
+    if r.lag_switch {
+        v.push(
+            "Lag switch - bursts of one-sided packet loss while the round-trip stayed flat (deliberate drops)"
+                .to_string(),
+        );
+    }
+    v
+}
+
 pub struct P2pDelay {
     enabled: bool,
     out_probes: HashMap<u16, Micros>,
@@ -72,6 +133,15 @@ pub struct P2pDelay {
     cur_delay_ms: i64,
     have_delay: bool,
     peak_ms: i64,
+    // match-wide totals (reset only at match start, in reset())
+    m_holds: u32,
+    m_starv: u32,
+    m_spikes: u32,
+    m_bunch: u32,
+    cum_stall_ms: i64,
+    m_worst_loss: f32,
+    m_lag_switch: bool,
+    m_baseline: i64,
     // per-period accumulators
     in_unwrap: Unwrap,
     last_in_ts: Option<Micros>,
@@ -102,6 +172,14 @@ impl P2pDelay {
             cur_delay_ms: 0,
             have_delay: false,
             peak_ms: 0,
+            m_holds: 0,
+            m_starv: 0,
+            m_spikes: 0,
+            m_bunch: 0,
+            cum_stall_ms: 0,
+            m_worst_loss: 0.0,
+            m_lag_switch: false,
+            m_baseline: i64::MAX,
             in_unwrap: Unwrap::default(),
             last_in_ts: None,
             p_first: None,
@@ -133,6 +211,29 @@ impl P2pDelay {
     pub fn peak_ms(&self) -> i64 {
         self.peak_ms
     }
+    /// Accumulated lag this match: total inbound stall time beyond one frame, in ms.
+    pub fn cum_stall_ms(&self) -> i64 {
+        self.cum_stall_ms
+    }
+    /// Snapshot of the match-wide signals, for the post-match summary.
+    pub fn report(&self) -> P2pReport {
+        P2pReport {
+            holds: self.m_holds,
+            starvations: self.m_starv,
+            spikes: self.m_spikes,
+            bunches: self.m_bunch,
+            cum_stall_ms: self.cum_stall_ms,
+            peak_ms: self.peak_ms,
+            baseline_ms: if self.m_baseline == i64::MAX {
+                0
+            } else {
+                self.m_baseline
+            },
+            worst_loss: self.m_worst_loss,
+            lag_switch: self.m_lag_switch,
+            have_delay: self.have_delay,
+        }
+    }
 
     /// An outgoing game packet (us -> opponent): record our probes and whether
     /// our own client reports being starved of the opponent's frames.
@@ -153,6 +254,7 @@ impl P2pDelay {
         if d[5] > 0 {
             if !self.in_starv {
                 self.p_starv += 1;
+                self.m_starv += 1;
                 flash = Some(Flash::Starve);
             }
             self.in_starv = true;
@@ -180,10 +282,13 @@ impl P2pDelay {
             let gap_ms = (ts - prev) / 1000;
             if gap_ms > STALL_MS {
                 self.p_holds += 1;
+                self.m_holds += 1;
+                self.cum_stall_ms += (gap_ms - NOMINAL_MS).max(0);
                 self.just_held = true;
                 flash = Some(Flash::Hold);
             } else if self.just_held && gap_ms < BUNCH_MS {
                 self.just_held = false;
+                self.m_bunch += 1;
                 flash = Some(Flash::Bunch);
             }
         }
@@ -203,11 +308,13 @@ impl P2pDelay {
                         s.sort_unstable();
                         self.cur_delay_ms = s[s.len() / 2];
                         self.have_delay = true;
+                        self.m_baseline = self.m_baseline.min(self.cur_delay_ms);
                         self.p_rtts.push(net);
                         self.peak_ms = self.peak_ms.max(net);
                         self.p_peak = self.p_peak.max(net);
                         // A round-trip far above the running baseline is a spike.
                         if net >= SPIKE_MS && net >= self.cur_delay_ms * 3 {
+                            self.m_spikes += 1;
                             flash = Some(Flash::Spike);
                         }
                     }
@@ -258,6 +365,10 @@ impl P2pDelay {
             // Only meaningful with enough packets to trust the loss figure.
             drop_with_flat_rtt: received > 100 && loss_pct > 5.0 && rtt_flat,
         };
+        self.m_worst_loss = self.m_worst_loss.max(loss_pct);
+        if out.drop_with_flat_rtt {
+            self.m_lag_switch = true;
+        }
         // reset period counters (keep smoothed current delay + match peak)
         self.p_first = None;
         self.p_max = None;
@@ -336,7 +447,7 @@ mod tests {
         let mut d = P2pDelay::new();
         d.reset(true);
         let mut v = game(0);
-        v[5] = 3; // opponent reports it is not receiving our frames
+        v[5] = 3; // our client reports it is starved of the opponent's frames
         assert_eq!(d.on_out(&v, 0), Some(Flash::Starve));
         assert_eq!(d.on_out(&v, 1000), None); // still starved: no new flash
     }
@@ -353,6 +464,62 @@ mod tests {
         // a 400 ms round-trip against that baseline is a spike
         d.on_out(&probe_out(50), 0);
         assert_eq!(d.on_in(&reply_in(2000, 50, 0), 400_000), Some(Flash::Spike));
+    }
+
+    #[test]
+    fn accumulated_lag_counts_stall_excess() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        d.on_in(&game(0), 0);
+        // 120 ms arrival gap => a hold; lag counted is the excess over one frame.
+        d.on_in(&game(1), 120_000);
+        assert_eq!(d.cum_stall_ms(), 120 - NOMINAL_MS);
+    }
+
+    #[test]
+    fn clean_match_names_no_cheats() {
+        let r = P2pReport {
+            holds: 1,
+            cum_stall_ms: 200,
+            peak_ms: 60,
+            baseline_ms: 55,
+            worst_loss: 0.2,
+            have_delay: true,
+            ..Default::default()
+        };
+        assert!(likely_cheats(&r, 600).is_empty());
+    }
+
+    #[test]
+    fn throttled_match_names_methods() {
+        // The 66bba214 capture: 109 holds, 37 starvations, delay peaks to 208 ms.
+        let r = P2pReport {
+            holds: 109,
+            starvations: 37,
+            spikes: 4,
+            bunches: 20,
+            cum_stall_ms: 16_200,
+            peak_ms: 208,
+            baseline_ms: 56,
+            worst_loss: 0.0,
+            lag_switch: false,
+            have_delay: true,
+        };
+        let c = likely_cheats(&r, 24 * 60);
+        assert_eq!(c.len(), 3);
+        assert!(c[0].contains("throttling"));
+        assert!(c[1].contains("latency"));
+        assert!(c[2].contains("starvation"));
+    }
+
+    #[test]
+    fn lag_switch_named() {
+        let r = P2pReport {
+            lag_switch: true,
+            ..Default::default()
+        };
+        let c = likely_cheats(&r, 600);
+        assert!(c.iter().any(|s| s.contains("Lag switch")));
     }
 
     #[test]

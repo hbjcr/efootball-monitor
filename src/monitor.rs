@@ -273,9 +273,15 @@ impl Monitor {
                     crate::cloud::describe(&i.ip)
                 },
                 area: i.area.clone(),
+                ip: i.ip.clone(),
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
+                lag_ms: if i.p2p && self.p2p_delay.cum_stall_ms() > 0 {
+                    Some(self.p2p_delay.cum_stall_ms())
+                } else {
+                    None
+                },
             });
         }
         if self.cfg.overlay_file.is_none() {
@@ -514,7 +520,7 @@ impl Monitor {
             if self.info.ip != src && self.info.print_count > 0 {
                 out(format!(
                     "  {YELLOW}!{RESET} Opponent address changed: {}\n",
-                    self.place(src, 0)
+                    self.place(src, 0, true)
                 ));
             }
             self.info.ip = src.into();
@@ -550,7 +556,7 @@ impl Monitor {
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
             out(format!(
                 "  {YELLOW}!{RESET} Switching to {}\n",
-                self.place(ip, port)
+                self.place(ip, port, self.info.p2p)
             ));
         }
         let i = &mut self.info;
@@ -593,14 +599,14 @@ impl Monitor {
     }
 
     /// Where a remote address is: location, cloud provider, and the address with `--show-ip`.
-    fn place(&self, ip: &str, port: u16) -> String {
+    fn place(&self, ip: &str, port: u16, force_ip: bool) -> String {
         let area = self.geo.area(ip);
         let cloud = crate::cloud::describe(ip);
         let mut s = format!("{BOLD}{area}{RESET}");
         if crate::cloud::lookup(ip).is_some() && cloud != area {
             s.push_str(&format!(" ({cloud})"));
         }
-        if self.cfg.show_ip {
+        if self.cfg.show_ip || force_ip {
             if ip.contains(':') {
                 s.push_str(&format!("  {DIM}[{ip}]:{port}{RESET}"));
             } else {
@@ -663,7 +669,7 @@ impl Monitor {
         let mut s = format!(
             "\n{}\n  {mode}\n  {whose} {}\n  Ping:     {ping}\n",
             rule(&format!("Match {n} - {}", fmt_hms(self.now))),
-            self.place(&i.ip, i.port)
+            self.place(&i.ip, i.port, i.p2p)
         );
         if i.p2p && i.area == "unknown" && !self.geo.is_loaded() {
             s.push_str(&format!(
@@ -896,6 +902,25 @@ impl Monitor {
                 fmt_duration(elapsed),
                 i.max_loss
             ));
+            if i.p2p {
+                let report = self.p2p_delay.report();
+                let cheats = crate::p2p_delay::likely_cheats(&report, elapsed);
+                if cheats.is_empty() {
+                    out(format!(
+                        "  {DIM}No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.){RESET}\n"
+                    ));
+                } else {
+                    out(format!(
+                        "  {BOLD}Likely manipulation - the opponent's most probable methods:{RESET}\n"
+                    ));
+                    for c in &cheats {
+                        out(format!("    {YELLOW}\u{2022}{RESET} {c}\n"));
+                    }
+                    out(format!(
+                        "  {DIM}A clean connection does not produce this pattern.{RESET}\n"
+                    ));
+                }
+            }
             if elapsed > 90 {
                 self.log_match(elapsed);
             }
