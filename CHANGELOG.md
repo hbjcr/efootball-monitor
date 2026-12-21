@@ -30,13 +30,16 @@
   directly; what matters is the disconnect it forces, which these catch).
 * **Live input-delay tracking + plainer wording.** Input delay is now reported entirely in **ms** (the "slots" unit is
   gone from the live output, the overlay and the summary). Each step up in the delay is surfaced the moment it happens
-  as a `! <time> input delay increased <delta> ms (current input delay <N> ms)` event (with a `DELAY ↑` flash in the
-  overlay), so a rising delay prints a live trail instead of only appearing at the whistle — this works in both
+  as a `! <time> input delay increased <delta> ms (current input delay <N> ms)` event, so a rising delay prints a live
+  trail instead of only appearing at the whistle — this works in both
   client-server (the server-ack delay) and peer-to-peer. A change must persist ~2.5 s before it is reported, which
   filters the fast sync transients (the delay sweeping up and back within a second or two around an engine resync) so
   only sustained changes surface; a stable delay produces no events. Recoveries are reported too
   (`... recovered <delta> ms ...`), so every reported change references a value you actually saw. The live views
-  (overlay and per-minute line) show the current delay only; the end-of-match summary reports the match's **average**
+  (overlay and per-minute line) show the current delay only. In the overlay the **current input delay is a permanent
+  readout** (shown continuously, `-- ms` until the first measurement), and each sustained change pops up and fades like
+  the P2P events — `DELAY ↑` on an increase, `DELAY ↓` on a recovery — in both match modes. The end-of-match summary
+  reports the match's **average**
   and **peak** input delay plus the **count of sustained increases and decreases** (e.g. `input delay avg 167 ms, peak
   389 ms, 5 increases, 3 decreases`), so one line says whether the delay was one spike or constant churn. The reported
   **peak is the highest *sustained* delay** (a level that passed the dwell), not a brief sync transient, so it matches
