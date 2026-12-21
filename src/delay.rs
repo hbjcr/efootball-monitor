@@ -51,6 +51,12 @@ const MAX_PLAUSIBLE_SLOTS: i64 = 600;
 /// Accepted client-sequence rate (packets/s) for the sanity check.
 const RATE_MIN: f64 = 30.0;
 const RATE_MAX: f64 = 80.0;
+/// Report a live "delay jumped" event each time the delay climbs this many ms
+/// above the last reported level (so a rising delay prints a trail of steps).
+const JUMP_MS: i64 = 30;
+/// Re-arm the jump detector only after the delay recedes this far below the last
+/// reported level, so a noisy plateau does not spam repeats (hysteresis).
+const JUMP_REARM_MS: i64 = 60;
 
 pub fn slots_to_ms(slots: i64) -> i64 {
     (slots as f64 * SLOT_MS).round() as i64
@@ -106,6 +112,7 @@ pub struct DelayTracker {
     cur_slots: i64,
     peak_slots: i64,
     period_peak: i64,
+    last_jump_ms: Option<i64>,
 }
 
 impl Default for DelayTracker {
@@ -132,6 +139,34 @@ impl DelayTracker {
             cur_slots: 0,
             peak_slots: 0,
             period_peak: 0,
+            last_jump_ms: None,
+        }
+    }
+
+    /// Returns `Some((current_ms, delta_ms))` the moment the input delay climbs
+    /// at least `JUMP_MS` above the last reported level, so a rising delay is
+    /// surfaced step by step in real time. A fall re-arms it silently.
+    pub fn check_jump(&mut self) -> Option<(i64, i64)> {
+        if self.state != State::Valid {
+            return None;
+        }
+        let cur = self.cur_ms();
+        match self.last_jump_ms {
+            None => {
+                self.last_jump_ms = Some(cur);
+                None
+            }
+            Some(level) => {
+                if cur >= level + JUMP_MS {
+                    self.last_jump_ms = Some(cur);
+                    Some((cur, cur - level))
+                } else {
+                    if cur <= level - JUMP_REARM_MS {
+                        self.last_jump_ms = Some(cur);
+                    }
+                    None
+                }
+            }
         }
     }
 
@@ -148,6 +183,7 @@ impl DelayTracker {
         self.state == State::Valid
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cur_slots(&self) -> i64 {
         self.cur_slots
     }
@@ -333,6 +369,33 @@ mod tests {
         );
         assert_eq!(d.cur_ms(), slots_to_ms(40));
         assert!(d.peak_slots() >= 40);
+    }
+
+    #[test]
+    fn jump_fires_once_then_silent() {
+        let mut d = DelayTracker::new();
+        d.reset(false);
+        let mut ts = 0i64;
+        let base = 10_000u16;
+        for k in 0..300u16 {
+            ts += 18_518;
+            d.on_upload(&up(base + k), ts);
+            d.on_download(&dn(base + k - 1000));
+        }
+        assert_eq!(d.check_jump(), None, "flat baseline: no jump");
+        // Build ~40 slots of delay by freezing the ack.
+        let last = base + 299;
+        let frozen = last - 1000;
+        for k in 1..=40u16 {
+            ts += 18_518;
+            d.on_upload(&up(last + k), ts);
+            d.on_download(&dn(frozen));
+        }
+        for _ in 0..SMOOTH * 2 {
+            d.on_download(&dn(frozen));
+        }
+        assert!(d.check_jump().is_some(), "delay climbed: a jump fires");
+        assert_eq!(d.check_jump(), None, "same level: no repeat");
     }
 
     #[test]

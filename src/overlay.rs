@@ -22,6 +22,8 @@ pub enum Status {
         loss: f32,
         /// Experimental input delay in ms; `None` when not available.
         delay_ms: Option<i64>,
+        /// Worst input delay so far this match in ms; `None` when not available.
+        peak_delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
     },
@@ -46,6 +48,8 @@ pub enum Flash {
     Reorder,
     /// A duplicate sequence number arrived.
     Dup,
+    /// Input delay stepped up (the live "delay is climbing" event).
+    DelayUp,
 }
 
 impl Flash {
@@ -59,6 +63,7 @@ impl Flash {
             Flash::Bunch => 0x60a5fa,   // blue
             Flash::Reorder => 0xc084fc, // purple
             Flash::Dup => 0x34d399,     // green
+            Flash::DelayUp => 0xf87171, // red
         }
     }
 
@@ -72,6 +77,7 @@ impl Flash {
             Flash::Bunch => "BURST",
             Flash::Reorder => "REORDER",
             Flash::Dup => "DUP",
+            Flash::DelayUp => "DELAY \u{2191}",
         }
     }
 }
@@ -93,6 +99,7 @@ pub fn lines(s: &Status) -> [String; 3] {
             latency,
             loss,
             delay_ms,
+            peak_delay_ms,
             lag_ms,
         } => {
             let head = if *p2p {
@@ -116,7 +123,12 @@ pub fn lines(s: &Status) -> [String; 3] {
                 format!("{whose}: {area}  ·  {ip}")
             };
             let mut stats = match delay_ms {
-                Some(ms) => format!("{lat}   {loss:.1}% loss   delay {ms} ms"),
+                Some(ms) => match peak_delay_ms {
+                    Some(pk) if pk > ms => {
+                        format!("{lat}   {loss:.1}% loss   delay {ms} ms (peak {pk})")
+                    }
+                    _ => format!("{lat}   {loss:.1}% loss   delay {ms} ms"),
+                },
                 None => format!("{lat}    {loss:.1}% loss"),
             };
             if let Some(ms) = lag_ms {
@@ -469,6 +481,7 @@ mod tests {
             latency: 182,
             loss: 2.5,
             delay_ms: None,
+            peak_delay_ms: None,
             lag_ms: None,
         };
         assert_eq!(
@@ -493,9 +506,26 @@ mod tests {
             latency: 42,
             loss: 0.0,
             delay_ms: Some(519),
+            peak_delay_ms: Some(519),
             lag_ms: None,
         };
         assert_eq!(lines(&s)[2], "42 ms   0.0% loss   delay 519 ms".to_string());
+    }
+
+    #[test]
+    fn match_lines_shows_delay_peak() {
+        let s = Status::Match {
+            p2p: false,
+            provider: String::new(),
+            area: "LA".into(),
+            ip: String::new(),
+            latency: 14,
+            loss: 0.0,
+            delay_ms: Some(204),
+            peak_delay_ms: Some(389),
+            lag_ms: None,
+        };
+        assert_eq!(lines(&s)[2], "14 ms   0.0% loss   delay 204 ms (peak 389)");
     }
 
     #[test]
@@ -508,6 +538,7 @@ mod tests {
             latency: 60,
             loss: 0.0,
             delay_ms: Some(92),
+            peak_delay_ms: Some(92),
             lag_ms: Some(16200),
         };
         let l = lines(&s);
@@ -522,5 +553,6 @@ mod tests {
         assert_eq!(Flash::Starve.label(), "STARVE");
         assert_eq!(Flash::Spike.label(), "SPIKE");
         assert_eq!(Flash::Bunch.label(), "BURST");
+        assert_eq!(Flash::DelayUp.label(), "DELAY \u{2191}");
     }
 }

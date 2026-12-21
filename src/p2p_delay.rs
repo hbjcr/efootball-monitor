@@ -30,6 +30,8 @@ const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burs
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
 const MAX_OUTSTANDING: usize = 256;
+const JUMP_MS: i64 = 30; // report a delay-jump event per this much climb above the last level
+const JUMP_REARM_MS: i64 = 60; // re-arm only after the delay recedes this far (hysteresis)
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
 const BUCKET_UNSET: i64 = i64::MIN;
@@ -160,6 +162,7 @@ pub struct P2pDelay {
     recent_rtt: Vec<i64>,
     cur_delay_ms: i64,
     have_delay: bool,
+    last_jump_ms: Option<i64>,
     peak_ms: i64,
     // match-wide totals (reset only at match start, in reset())
     m_holds: u32,
@@ -209,6 +212,7 @@ impl P2pDelay {
             recent_rtt: Vec::new(),
             cur_delay_ms: 0,
             have_delay: false,
+            last_jump_ms: None,
             peak_ms: 0,
             m_holds: 0,
             m_starv: 0,
@@ -252,6 +256,32 @@ impl P2pDelay {
     }
     pub fn cur_delay_ms(&self) -> i64 {
         self.cur_delay_ms
+    }
+    /// Returns `Some((current_ms, delta_ms))` the moment the input delay climbs
+    /// at least `JUMP_MS` above the last reported level. The first reading sets
+    /// the baseline (no event); a fall re-arms it silently.
+    pub fn check_jump(&mut self) -> Option<(i64, i64)> {
+        if !self.have_delay {
+            return None;
+        }
+        let cur = self.cur_delay_ms;
+        match self.last_jump_ms {
+            None => {
+                self.last_jump_ms = Some(cur);
+                None
+            }
+            Some(level) => {
+                if cur >= level + JUMP_MS {
+                    self.last_jump_ms = Some(cur);
+                    Some((cur, cur - level))
+                } else {
+                    if cur <= level - JUMP_REARM_MS {
+                        self.last_jump_ms = Some(cur);
+                    }
+                    None
+                }
+            }
+        }
     }
     /// Worst smoothed input delay seen so far this match, in ms (0 if none yet).
     pub fn peak_ms(&self) -> i64 {
