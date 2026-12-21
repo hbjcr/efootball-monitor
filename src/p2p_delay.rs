@@ -20,11 +20,14 @@
 //!
 //! These offsets are reverse-engineered and undocumented by Konami.
 
+use crate::overlay::Flash;
 use crate::util::Micros;
 use std::collections::{HashMap, HashSet};
 
 const SMOOTH: usize = 12; // probes arrive ~every 5 s; smooth a few
 const STALL_MS: i64 = 70; // inbound arrival gap counted as a hold/stall
+const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burst
+const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const MAX_OUTSTANDING: usize = 256;
 
 fn u16be(d: &[u8], o: usize) -> Option<u16> {
@@ -81,6 +84,7 @@ pub struct P2pDelay {
     in_starv: bool,
     p_rtts: Vec<i64>,
     p_peak: i64,
+    just_held: bool,
 }
 
 impl Default for P2pDelay {
@@ -109,6 +113,7 @@ impl P2pDelay {
             in_starv: false,
             p_rtts: Vec::new(),
             p_peak: 0,
+            just_held: false,
         }
     }
 
@@ -131,9 +136,9 @@ impl P2pDelay {
 
     /// An outgoing game packet (us -> opponent): record our probes and whether
     /// our own client reports being starved of the opponent's frames.
-    pub fn on_out(&mut self, d: &[u8], ts: Micros) {
+    pub fn on_out(&mut self, d: &[u8], ts: Micros) -> Option<Flash> {
         if !self.enabled || d.len() < 6 || d[0] != 0 || d[1] != 0 {
-            return;
+            return None;
         }
         if d[4] & 0x80 != 0 {
             if self.out_probes.len() > MAX_OUTSTANDING {
@@ -144,32 +149,42 @@ impl P2pDelay {
             }
         }
         // Byte 5 counts ~100 ms units since we last got a peer frame.
+        let mut flash = None;
         if d[5] > 0 {
             if !self.in_starv {
                 self.p_starv += 1;
+                flash = Some(Flash::Starve);
             }
             self.in_starv = true;
         } else {
             self.in_starv = false;
         }
+        flash
     }
 
     /// An incoming game packet (opponent -> us): track loss/holds/duplicates and
     /// match probe replies to measure the round-trip.
-    pub fn on_in(&mut self, d: &[u8], ts: Micros) {
+    pub fn on_in(&mut self, d: &[u8], ts: Micros) -> Option<Flash> {
         if !self.enabled || d.len() < 6 || d[0] != 0 || d[1] != 0 {
-            return;
+            return None;
         }
-        let Some(raw) = u16be(d, 2) else { return };
+        let raw = u16be(d, 2)?;
         let seq = self.in_unwrap.push(raw);
         self.p_first = Some(self.p_first.map_or(seq, |f| f.min(seq)));
         self.p_max = Some(self.p_max.map_or(seq, |m| m.max(seq)));
         if !self.p_seen.insert(seq) {
             self.p_dups += 1;
         }
+        let mut flash = None;
         if let Some(prev) = self.last_in_ts {
-            if (ts - prev) / 1000 > STALL_MS {
+            let gap_ms = (ts - prev) / 1000;
+            if gap_ms > STALL_MS {
                 self.p_holds += 1;
+                self.just_held = true;
+                flash = Some(Flash::Hold);
+            } else if self.just_held && gap_ms < BUNCH_MS {
+                self.just_held = false;
+                flash = Some(Flash::Bunch);
             }
         }
         self.last_in_ts = Some(ts);
@@ -191,10 +206,15 @@ impl P2pDelay {
                         self.p_rtts.push(net);
                         self.peak_ms = self.peak_ms.max(net);
                         self.p_peak = self.p_peak.max(net);
+                        // A round-trip far above the running baseline is a spike.
+                        if net >= SPIKE_MS && net >= self.cur_delay_ms * 3 {
+                            flash = Some(Flash::Spike);
+                        }
                     }
                 }
             }
         }
+        flash
     }
 
     /// Summarise the period and reset the per-minute accumulators.
@@ -291,6 +311,48 @@ mod tests {
         d.on_in(&reply_in(501, 500, 20), 100_000);
         assert!(d.have_delay());
         assert_eq!(d.cur_delay_ms(), 80);
+    }
+
+    #[test]
+    fn hold_flashes() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        assert_eq!(d.on_in(&game(0), 0), None); // first packet, no prior gap
+        assert_eq!(d.on_in(&game(1), 100_000), Some(Flash::Hold)); // 100 ms gap
+    }
+
+    #[test]
+    fn bunch_flashes_after_hold() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        d.on_in(&game(0), 0);
+        assert_eq!(d.on_in(&game(1), 100_000), Some(Flash::Hold));
+        // a sub-9 ms gap right after the hold is a catch-up burst
+        assert_eq!(d.on_in(&game(2), 103_000), Some(Flash::Bunch));
+    }
+
+    #[test]
+    fn starve_flashes_once_per_episode() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        let mut v = game(0);
+        v[5] = 3; // opponent reports it is not receiving our frames
+        assert_eq!(d.on_out(&v, 0), Some(Flash::Starve));
+        assert_eq!(d.on_out(&v, 1000), None); // still starved: no new flash
+    }
+
+    #[test]
+    fn spike_flashes_above_baseline() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        // establish a ~37 ms baseline
+        for i in 0..12u16 {
+            d.on_out(&probe_out(i), 0);
+            let _ = d.on_in(&reply_in(i + 1000, i, 0), 37_000);
+        }
+        // a 400 ms round-trip against that baseline is a spike
+        d.on_out(&probe_out(50), 0);
+        assert_eq!(d.on_in(&reply_in(2000, 50, 0), 400_000), Some(Flash::Spike));
     }
 
     #[test]

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-beta.5 — 2026-12-20
+
+* The `--overlay` window now shows the build version, dim in the bottom-right corner.
+* **Overlay event lights.** Peer-to-peer stream events now appear live in the overlay as coloured dots that pop at the
+  right edge and drift left as they fade over ~1.8 s — the "Christmas lights" of match health. Yellow = a stream hold,
+  orange = the opponent's client reports it is not receiving your frames (starvation), red = an input-delay spike well
+  above the match baseline, blue = a catch-up burst right after a stall. A disruption burst (like the 403 ms event at
+  19:59 in a recent capture) now lights up at a glance instead of needing a scan of the per-minute log. Timing/metadata
+  only, so it works despite the encrypted payload.
+
 ## 0.1.0-beta.4 — 2026-12-20
 
 * Experimental input-delay metric for **peer-to-peer** matches, the counterpart of the client-server metric: in P2P

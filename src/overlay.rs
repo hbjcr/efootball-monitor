@@ -23,6 +23,36 @@ pub enum Status {
     },
 }
 
+/// Build version, shown dimly in a corner of the overlay.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A transient event lit as a fading dot in the overlay ("Christmas lights").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flash {
+    /// Inbound stream stalled (>70 ms gap).
+    Hold,
+    /// Opponent's client reports it is not receiving our frames.
+    Starve,
+    /// Input-delay spike well above the match baseline.
+    Spike,
+    /// Catch-up burst immediately after a stall.
+    Bunch,
+}
+
+impl Flash {
+    /// Bulb color as 0xRRGGBB.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rgb(self) -> u32 {
+        match self {
+            Flash::Hold => 0xfacc15,   // yellow
+            Flash::Starve => 0xfb923c, // orange
+            Flash::Spike => 0xf87171,  // red
+            Flash::Bunch => 0x60a5fa,  // blue
+        }
+    }
+}
+
 /// Text lines shown by the window (also used by tests).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn lines(s: &Status) -> [String; 3] {
@@ -100,24 +130,37 @@ impl Overlay {
         #[cfg(not(windows))]
         let _ = status;
     }
+
+    /// Light a transient event dot in the overlay (no-op off Windows).
+    pub fn flash(&self, kind: Flash) {
+        #[cfg(windows)]
+        win::flash(kind);
+        #[cfg(not(windows))]
+        let _ = kind;
+    }
 }
 
 #[cfg(windows)]
 mod win {
-    use super::{latency_rgb, lines, Status};
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use super::{latency_rgb, lines, Flash, Status, VERSION};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::Mutex;
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WIDTH: i32 = 380;
-    const HEIGHT: i32 = 92;
+    const HEIGHT: i32 = 116;
     const WM_STATUS: u32 = WM_APP + 1;
+    /// How long an event dot takes to drift across and fade out (ms).
+    const FADE_MS: u128 = 1800;
 
     static HWND_: AtomicIsize = AtomicIsize::new(0);
     static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+    static EVENTS: Mutex<Vec<(Instant, Flash)>> = Mutex::new(Vec::new());
+    static HAD_EVENTS: AtomicBool = AtomicBool::new(false);
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -126,6 +169,26 @@ mod win {
     /// 0xRRGGBB → COLORREF (0x00BBGGRR).
     fn colorref(rgb: u32) -> u32 {
         ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
+    }
+
+    /// Mix `fg` toward `bg` by `t` (0 = fg, 1 = bg); both 0xRRGGBB.
+    fn blend(fg: u32, bg: u32, t: f32) -> u32 {
+        let t = t.clamp(0.0, 1.0);
+        let mix = |a: u32, b: u32| ((a as f32 * (1.0 - t) + b as f32 * t) as u32) & 0xff;
+        let r = mix((fg >> 16) & 0xff, (bg >> 16) & 0xff);
+        let g = mix((fg >> 8) & 0xff, (bg >> 8) & 0xff);
+        let b = mix(fg & 0xff, bg & 0xff);
+        (r << 16) | (g << 8) | b
+    }
+
+    /// Record a transient event; the paint timer makes it pop and fade.
+    pub fn flash(kind: Flash) {
+        let mut ev = EVENTS.lock().unwrap();
+        ev.push((Instant::now(), kind));
+        let n = ev.len();
+        if n > 64 {
+            ev.drain(0..n - 64);
+        }
     }
 
     pub fn update(status: Status) {
@@ -189,6 +252,8 @@ mod win {
         SetLayeredWindowAttributes(hwnd, 0, 230, LWA_ALPHA);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         HWND_.store(hwnd as isize, Ordering::Release);
+        // ~20 fps timer so event dots can drift and fade between status changes.
+        SetTimer(hwnd, 1, 50, None);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
@@ -223,6 +288,18 @@ mod win {
                     );
                 }
                 InvalidateRect(hwnd, std::ptr::null(), 1);
+                0
+            }
+            WM_TIMER => {
+                // Drop faded events; repaint while any (or one) is still alight.
+                let now = Instant::now();
+                let mut ev = EVENTS.lock().unwrap();
+                ev.retain(|(t, _)| now.duration_since(*t).as_millis() < FADE_MS);
+                let any = !ev.is_empty();
+                drop(ev);
+                if any || HAD_EVENTS.swap(any, Ordering::Relaxed) {
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
+                }
                 0
             }
             WM_ERASEBKGND => 1,
@@ -302,6 +379,43 @@ mod win {
         }
         DeleteObject(small as _);
         DeleteObject(big as _);
+
+        // Version, dim in the bottom-right corner.
+        let tiny = font(12, FW_NORMAL as i32);
+        text(
+            hdc,
+            WIDTH - 84,
+            HEIGHT - 18,
+            &format!("v{VERSION}"),
+            tiny,
+            0x6b7280,
+        );
+        DeleteObject(tiny as _);
+
+        // Event lights: each event spawns bright at the right and drifts left,
+        // fading out over FADE_MS — the "Christmas lights" of live match health.
+        let ev = EVENTS.lock().unwrap().clone();
+        if !ev.is_empty() {
+            let now = Instant::now();
+            let x_new = WIDTH - 96;
+            let x_old = 18;
+            let span = (x_new - x_old) as f32;
+            let cy = HEIGHT - 20;
+            let r = 5;
+            for (t, kind) in &ev {
+                let age = now.duration_since(*t).as_millis() as f32 / FADE_MS as f32;
+                if age >= 1.0 {
+                    continue;
+                }
+                let x = x_new - (age * span) as i32;
+                let col = blend(kind.rgb(), 0x111827, age);
+                let br = CreateSolidBrush(colorref(col));
+                let old_br = SelectObject(hdc, br as _);
+                Ellipse(hdc, x - r, cy - r, x + r, cy + r);
+                SelectObject(hdc, old_br);
+                DeleteObject(br as _);
+            }
+        }
         EndPaint(hwnd, &ps);
     }
 }

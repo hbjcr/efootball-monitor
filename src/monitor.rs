@@ -255,6 +255,13 @@ impl Monitor {
         }
     }
 
+    /// Forward a transient P2P event to the overlay's event lights.
+    fn overlay_flash(&self, f: Option<crate::overlay::Flash>) {
+        if let (Some(o), Some(k)) = (&self.overlay, f) {
+            o.flash(k);
+        }
+    }
+
     pub fn update_overlay(&self) {
         let i = &self.info;
         if let Some(o) = &self.overlay {
@@ -409,7 +416,8 @@ impl Monitor {
         match u16::from_be_bytes([d[0], d[1]]) {
             0x0000 => {
                 if self.is_local(src) {
-                    self.p2p_delay.on_out(d, ts);
+                    let f = self.p2p_delay.on_out(d, ts);
+                    self.overlay_flash(f);
                 } else {
                     self.handle_game_data(src, sport, dst, dport, d, ts);
                     self.p2p_delay_on_in(d, ts);
@@ -773,7 +781,8 @@ impl Monitor {
     /// per-minute line (input delay + opponent-stream health), plus an alert for
     /// one-sided loss with a flat round-trip. Packet-driven, so it works in replay.
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
-        self.p2p_delay.on_in(d, ts);
+        let f = self.p2p_delay.on_in(d, ts);
+        self.overlay_flash(f);
         self.jitter.on_in(ts);
         if self.p2p_delay_recap_start == 0 {
             self.p2p_delay_recap_start = ts;
