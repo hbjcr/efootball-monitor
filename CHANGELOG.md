@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.0-beta.7 — 2026-12-21
+
+* **Input delay in milliseconds, everywhere.** The "slots" unit is gone from the live output, the overlay and the
+  summary — input delay is reported in ms throughout.
+* **Live delay-change events.** Each sustained change in input delay is surfaced the moment it happens, in both
+  client-server (the server-ack delay) and peer-to-peer: `! <time> input delay increased <delta> ms (current input
+  delay <N> ms)`, and `... recovered <delta> ms ...` on the way back down. A change must persist ~2.5 s before it is
+  reported, which filters the fast sync transients (the delay sweeping up and back within a second or two around an
+  engine resync); a stable delay produces no events, and reporting recoveries means every change references a value you
+  actually saw.
+* **Permanent delay readout + pop-up events in the overlay.** The current input delay is shown continuously (`-- ms`
+  until first measured), and each sustained change pops up and fades like the P2P events — `DELAY ↑` (red) on an
+  increase, `DELAY ↓` (green) on a recovery — in both match modes.
+* **Sound on increase.** During live play the terminal bell rings on each input-delay increase, so you hear it ratchet
+  up without watching the console. On by default; `--no-sound` turns it off. Silent during replay.
+* **Richer end-of-match summary.** Reports the match's **average** and **peak** input delay plus the **count of
+  sustained increases and decreases** (e.g. `input delay avg 167 ms, peak 259 ms, 5 increases, 3 decreases`), so one
+  line tells you whether the delay was one spike or constant churn. The peak is the highest *sustained* delay, not a
+  brief sync transient.
+* **Plainer wording.** Aligned to standard terms: "bunched" → **bursts**, "micro-stalls" → **late packets**, and the
+  opaque "p99 N" is now stated as its impact, "**99% within N ms**".
+
 ## 0.1.0-beta.6 — 2026-12-20
 
 * **Opponent IP shown.** Peer-to-peer matches now print the opponent's address on the `Opponent:` line and in the
@@ -28,26 +50,6 @@
   opponent within 20 s of the last one ending is called out as a reconnect/void rather than mislabelled as a new match.
   This is the practical counterpart to clumsy 0.3's *Set TCP RST* (a TCP reset can't touch the UDP game stream
   directly; what matters is the disconnect it forces, which these catch).
-* **Live input-delay tracking + plainer wording.** Input delay is now reported entirely in **ms** (the "slots" unit is
-  gone from the live output, the overlay and the summary). Each step up in the delay is surfaced the moment it happens
-  as a `! <time> input delay increased <delta> ms (current input delay <N> ms)` event, so a rising delay prints a live
-  trail instead of only appearing at the whistle — this works in both
-  client-server (the server-ack delay) and peer-to-peer. A change must persist ~2.5 s before it is reported, which
-  filters the fast sync transients (the delay sweeping up and back within a second or two around an engine resync) so
-  only sustained changes surface; a stable delay produces no events. Recoveries are reported too
-  (`... recovered <delta> ms ...`), so every reported change references a value you actually saw. The live views
-  (overlay and per-minute line) show the current delay only. In the overlay the **current input delay is a permanent
-  readout** (shown continuously, `-- ms` until the first measurement), and each sustained change pops up and fades like
-  the P2P events — `DELAY ↑` on an increase, `DELAY ↓` on a recovery — in both match modes. The end-of-match summary
-  reports the match's **average**
-  and **peak** input delay plus the **count of sustained increases and decreases** (e.g. `input delay avg 167 ms, peak
-  389 ms, 5 increases, 3 decreases`), so one line says whether the delay was one spike or constant churn. The reported
-  **peak is the highest *sustained* delay** (a level that passed the dwell), not a brief sync transient, so it matches
-  what the live events showed.
-* **Sound on input-delay increase.** During live play the tool rings the terminal bell on each input-delay increase, so
-  you hear it ratchet up without watching the console. On by default; `--no-sound` turns it off. Silent during replay. Terminology aligned to standard terms: "bunched" →
-  **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact, "**99% within N
-  ms**".
 * **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
   signature (lag, drop, throttle, duplicate, out-of-order), plus bandwidth and the disconnect forced by Set TCP RST by
   effect. Only payload *tamper* stays invisible by design — the P2P payload is encrypted, so a corrupted body is
