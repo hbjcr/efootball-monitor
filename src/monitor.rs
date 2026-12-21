@@ -261,6 +261,17 @@ impl Monitor {
         }
     }
 
+    /// Worst input delay so far this match, in ms, for the overlay.
+    fn overlay_peak_delay_ms(&self) -> Option<i64> {
+        if self.info.p2p {
+            self.p2p_delay
+                .have_delay()
+                .then(|| self.p2p_delay.peak_ms())
+        } else {
+            self.delay.valid().then(|| self.delay.peak_ms())
+        }
+    }
+
     /// Forward a transient P2P event to the overlay's event lights.
     fn overlay_flash(&self, f: Option<crate::overlay::Flash>) {
         if let (Some(o), Some(k)) = (&self.overlay, f) {
@@ -283,6 +294,7 @@ impl Monitor {
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
+                peak_delay_ms: self.overlay_peak_delay_ms(),
                 lag_ms: if i.p2p && self.p2p_delay.cum_stall_ms() > 0 {
                     Some(self.p2p_delay.cum_stall_ms())
                 } else {
@@ -759,15 +771,22 @@ impl Monitor {
         if !self.delay.valid() {
             return;
         }
+        // Surface each step up in the server-ack delay the moment it happens.
+        if let Some((cur, delta)) = self.delay.check_jump() {
+            out(format!(
+                "  {YELLOW}!{RESET} {} input delay {cur} ms (+{delta})\n",
+                fmt_hm(ts),
+            ));
+            self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+        }
         if self.delay_recap_start == 0 {
             self.delay_recap_start = ts;
         }
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
-            let cur_s = self.delay.cur_slots();
             let peak_s = self.delay.take_period_peak();
             let jit = self.jitter_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay +{cur_s} slots ({} ms), peak +{peak_s} ({} ms){jit}\n",
+                "  {DIM}{}{RESET}  input delay {} ms (peak {} ms){jit}\n",
                 fmt_hm(ts),
                 self.delay.cur_ms(),
                 crate::delay::slots_to_ms(peak_s),
@@ -782,16 +801,19 @@ impl Monitor {
     fn jitter_clause(&mut self) -> String {
         match self.jitter.take_period() {
             Some(j) => {
-                let mut s = format!("  ·  jitter ±{:.1} ms (p99 {:.0})", j.jitter_ms, j.p99_ms);
+                let mut s = format!(
+                    "  ·  jitter ±{:.1} ms (99% within {:.0} ms)",
+                    j.jitter_ms, j.p99_ms
+                );
                 if j.micro_stalls > 0 {
                     s += &format!(
-                        ", {} micro-stall{}",
+                        ", {} late packet{}",
                         j.micro_stalls,
                         if j.micro_stalls == 1 { "" } else { "s" }
                     );
                 }
                 if j.bunch_pct >= 3.0 {
-                    s += &format!(", {:.0}% bunched", j.bunch_pct);
+                    s += &format!(", {:.0}% in bursts", j.bunch_pct);
                 }
                 s
             }
@@ -805,6 +827,13 @@ impl Monitor {
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
+        if let Some((cur, delta)) = self.p2p_delay.check_jump() {
+            out(format!(
+                "  {YELLOW}!{RESET} {} input delay {cur} ms (+{delta})\n",
+                fmt_hm(ts),
+            ));
+            self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+        }
         self.jitter.on_in(ts);
         if self.p2p_delay_recap_start == 0 {
             self.p2p_delay_recap_start = ts;
@@ -860,11 +889,7 @@ impl Monitor {
                 String::new()
             }
         } else if self.delay.valid() {
-            format!(
-                "  {DIM}delay{RESET} +{} ({} ms)",
-                self.delay.cur_slots(),
-                self.delay.cur_ms()
-            )
+            format!("  {DIM}delay{RESET} {} ms", self.delay.cur_ms())
         } else {
             String::new()
         };
@@ -903,11 +928,7 @@ impl Monitor {
                 "ping n/a".into()
             };
             let delay = if self.delay.valid() {
-                format!(
-                    " - peak input delay +{} slots ({} ms)",
-                    self.delay.peak_slots(),
-                    self.delay.peak_ms()
-                )
+                format!(" - peak input delay {} ms", self.delay.peak_ms())
             } else if i.p2p && self.p2p_delay.have_delay() {
                 format!(" - peak input delay {} ms", self.p2p_delay.peak_ms())
             } else {
