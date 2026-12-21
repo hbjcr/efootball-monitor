@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-beta.6 — 2026-12-20
+
+* **Opponent IP shown.** Peer-to-peer matches now print the opponent's address on the `Opponent:` line and in the
+  overlay, without needing `--show-ip` — in P2P the address *is* the opponent, so it is always useful.
+* **Overlay event notifications replace the coloured dots.** The "Christmas lights" were hard to read, so events now
+  appear as short text labels — `HOLD`, `STARVE`, `SPIKE`, `BURST` — that pop up the moment the event happens and fade
+  out over ~2.6 s, like toast notifications. Each is tinted by type but the word is the signal, so there is no colour
+  code to memorise.
+* **Accumulated lag.** The overlay now shows the total lag built up this match (`lag 14.0s`): the sum of all inbound
+  stall time beyond one frame, i.e. how much the opponent's stream has cost you so far. Live, updated as it grows.
+* **Post-match cheat summary.** When a peer-to-peer match ends, the tool now names the opponent's most likely methods
+  with the evidence behind each — stream throttling (hold-and-release, with stall count and accumulated lag), injected
+  latency spikes (peak vs baseline), frame starvation (how often your client reported not receiving their frames), and
+  lag-switch bursts (one-sided loss with a flat round-trip). A clean match says so instead, and notes that receive-side
+  or engine cheats leave no network signature. Example, from a real manipulated match: 106 stalls / ~14 s of lag, delay
+  peaking 208 ms over a 58 ms baseline, 117 starvation reports.
+
 ## 0.1.0-beta.5 — 2026-12-20
 
 * The `--overlay` window now shows the build version, dim in the bottom-right corner.
