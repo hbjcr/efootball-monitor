@@ -112,8 +112,12 @@ pub struct DelayTracker {
     baseline: Option<i64>,
     cur_slots: i64,
     peak_slots: i64,
+    sum_slots: i64,
+    n_samples: u64,
     reported_ms: Option<i64>,
     pend_since: Option<Micros>,
+    n_increases: u32,
+    n_decreases: u32,
 }
 
 impl Default for DelayTracker {
@@ -139,9 +143,29 @@ impl DelayTracker {
             baseline: None,
             cur_slots: 0,
             peak_slots: 0,
+            sum_slots: 0,
+            n_samples: 0,
             reported_ms: None,
             pend_since: None,
+            n_increases: 0,
+            n_decreases: 0,
         }
+    }
+
+    /// Average input delay over the match, in ms (0 if none measured yet).
+    pub fn avg_ms(&self) -> i64 {
+        if self.n_samples == 0 {
+            0
+        } else {
+            (self.sum_slots as f64 / self.n_samples as f64 * SLOT_MS).round() as i64
+        }
+    }
+    /// How many sustained delay increases / recoveries were reported this match.
+    pub fn increases(&self) -> u32 {
+        self.n_increases
+    }
+    pub fn decreases(&self) -> u32 {
+        self.n_decreases
     }
 
     /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has
@@ -169,7 +193,13 @@ impl DelayTracker {
             Some(t0) if ts - t0 >= JUMP_DWELL_US => {
                 self.reported_ms = Some(cur);
                 self.pend_since = None;
-                Some((cur, cur - level))
+                let delta = cur - level;
+                if delta > 0 {
+                    self.n_increases += 1;
+                } else {
+                    self.n_decreases += 1;
+                }
+                Some((cur, delta))
             }
             _ => None,
         }
@@ -272,6 +302,8 @@ impl DelayTracker {
             return;
         }
         self.peak_slots = self.peak_slots.max(self.cur_slots);
+        self.sum_slots += self.cur_slots;
+        self.n_samples += 1;
     }
 
     fn rebase(&mut self) {

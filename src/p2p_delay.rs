@@ -163,6 +163,10 @@ pub struct P2pDelay {
     have_delay: bool,
     reported_ms: Option<i64>,
     pend_since: Option<Micros>,
+    sum_ms: i64,
+    n_delay_samples: u64,
+    n_increases: u32,
+    n_decreases: u32,
     peak_ms: i64,
     // match-wide totals (reset only at match start, in reset())
     m_holds: u32,
@@ -214,6 +218,10 @@ impl P2pDelay {
             have_delay: false,
             reported_ms: None,
             pend_since: None,
+            sum_ms: 0,
+            n_delay_samples: 0,
+            n_increases: 0,
+            n_decreases: 0,
             peak_ms: 0,
             m_holds: 0,
             m_starv: 0,
@@ -258,6 +266,21 @@ impl P2pDelay {
     pub fn cur_delay_ms(&self) -> i64 {
         self.cur_delay_ms
     }
+    /// Average input delay over the match, in ms (0 if none measured yet).
+    pub fn avg_ms(&self) -> i64 {
+        if self.n_delay_samples == 0 {
+            0
+        } else {
+            (self.sum_ms as f64 / self.n_delay_samples as f64).round() as i64
+        }
+    }
+    /// How many sustained delay increases / recoveries were reported this match.
+    pub fn increases(&self) -> u32 {
+        self.n_increases
+    }
+    pub fn decreases(&self) -> u32 {
+        self.n_decreases
+    }
     /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has held
     /// at least `JUMP_MS` away from the last reported level for `JUMP_DWELL_US`
     /// (positive = increased, negative = recovered). The first reading sets the
@@ -283,7 +306,13 @@ impl P2pDelay {
             Some(t0) if ts - t0 >= JUMP_DWELL_US => {
                 self.reported_ms = Some(cur);
                 self.pend_since = None;
-                Some((cur, cur - level))
+                let delta = cur - level;
+                if delta > 0 {
+                    self.n_increases += 1;
+                } else {
+                    self.n_decreases += 1;
+                }
+                Some((cur, delta))
             }
             _ => None,
         }
@@ -390,6 +419,10 @@ impl P2pDelay {
             self.cur_bucket_count = 0;
         }
         self.cur_bucket_count += 1;
+        if self.have_delay {
+            self.sum_ms += self.cur_delay_ms;
+            self.n_delay_samples += 1;
+        }
         let prev_max = self.p_max;
         self.p_first = Some(self.p_first.map_or(seq, |f| f.min(seq)));
         self.p_max = Some(self.p_max.map_or(seq, |m| m.max(seq)));

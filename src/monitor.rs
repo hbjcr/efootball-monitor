@@ -922,9 +922,21 @@ impl Monitor {
                 "ping n/a".into()
             };
             let delay = if self.delay.valid() {
-                format!(" - peak input delay {} ms", self.delay.peak_ms())
+                format!(
+                    " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
+                    self.delay.avg_ms(),
+                    self.delay.peak_ms(),
+                    self.delay.increases(),
+                    self.delay.decreases(),
+                )
             } else if i.p2p && self.p2p_delay.have_delay() {
-                format!(" - peak input delay {} ms", self.p2p_delay.peak_ms())
+                format!(
+                    " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
+                    self.p2p_delay.avg_ms(),
+                    self.p2p_delay.peak_ms(),
+                    self.p2p_delay.increases(),
+                    self.p2p_delay.decreases(),
+                )
             } else {
                 String::new()
             };

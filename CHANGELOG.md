@@ -36,8 +36,9 @@
   filters the fast sync transients (the delay sweeping up and back within a second or two around an engine resync) so
   only sustained changes surface; a stable delay produces no events. Recoveries are reported too
   (`... recovered <delta> ms ...`), so every reported change references a value you actually saw. The live views
-  (overlay and per-minute line) show the current delay only; the match peak is reported once, in the end-of-match
-  summary. Terminology aligned to standard terms: "bunched" →
+  (overlay and per-minute line) show the current delay only; the end-of-match summary reports the match's **average**
+  and **peak** input delay plus the **count of sustained increases and decreases** (e.g. `input delay avg 167 ms, peak
+  389 ms, 5 increases, 3 decreases`), so one line says whether the delay was one spike or constant churn. Terminology aligned to standard terms: "bunched" →
   **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact, "**99% within N
   ms**".
 * **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
