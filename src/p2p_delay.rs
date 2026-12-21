@@ -167,6 +167,7 @@ pub struct P2pDelay {
     n_delay_samples: u64,
     n_increases: u32,
     n_decreases: u32,
+    peak_sustained_ms: i64,
     peak_ms: i64,
     // match-wide totals (reset only at match start, in reset())
     m_holds: u32,
@@ -222,6 +223,7 @@ impl P2pDelay {
             n_delay_samples: 0,
             n_increases: 0,
             n_decreases: 0,
+            peak_sustained_ms: 0,
             peak_ms: 0,
             m_holds: 0,
             m_starv: 0,
@@ -281,6 +283,11 @@ impl P2pDelay {
     pub fn decreases(&self) -> u32 {
         self.n_decreases
     }
+    /// Highest *sustained* input delay reported this match, in ms (ignores brief
+    /// transients that never passed the jump dwell).
+    pub fn peak_sustained_ms(&self) -> i64 {
+        self.peak_sustained_ms
+    }
     /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has held
     /// at least `JUMP_MS` away from the last reported level for `JUMP_DWELL_US`
     /// (positive = increased, negative = recovered). The first reading sets the
@@ -312,6 +319,7 @@ impl P2pDelay {
                 } else {
                     self.n_decreases += 1;
                 }
+                self.peak_sustained_ms = self.peak_sustained_ms.max(cur);
                 Some((cur, delta))
             }
             _ => None,

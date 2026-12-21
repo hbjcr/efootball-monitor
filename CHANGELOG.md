@@ -38,7 +38,11 @@
   (`... recovered <delta> ms ...`), so every reported change references a value you actually saw. The live views
   (overlay and per-minute line) show the current delay only; the end-of-match summary reports the match's **average**
   and **peak** input delay plus the **count of sustained increases and decreases** (e.g. `input delay avg 167 ms, peak
-  389 ms, 5 increases, 3 decreases`), so one line says whether the delay was one spike or constant churn. Terminology aligned to standard terms: "bunched" →
+  389 ms, 5 increases, 3 decreases`), so one line says whether the delay was one spike or constant churn. The reported
+  **peak is the highest *sustained* delay** (a level that passed the dwell), not a brief sync transient, so it matches
+  what the live events showed.
+* **Sound on input-delay increase.** During live play the tool rings the terminal bell on each input-delay increase, so
+  you hear it ratchet up without watching the console. On by default; `--no-sound` turns it off. Silent during replay. Terminology aligned to standard terms: "bunched" →
   **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact, "**99% within N
   ms**".
 * **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
