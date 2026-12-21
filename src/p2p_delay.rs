@@ -73,6 +73,8 @@ pub struct P2pReport {
     pub starvations: u32,
     pub spikes: u32,
     pub bunches: u32,
+    pub dups: u32,
+    pub reorder: u32,
     pub cum_stall_ms: i64,
     pub peak_ms: i64,
     pub baseline_ms: i64,
@@ -123,6 +125,20 @@ pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<String> {
                 .to_string(),
         );
     }
+    // Duplicate sequence numbers: the game never reuses a seq, so any is injected.
+    if r.dups as f32 / mins >= 2.0 || r.dups >= 20 {
+        v.push(format!(
+            "Packet duplication - {} duplicate frames (the game never reuses a sequence number, so these are injected)",
+            r.dups,
+        ));
+    }
+    // Out-of-order arrivals beyond the ~none a healthy stream produces.
+    if r.reorder as f32 / mins >= 2.0 || r.reorder >= 20 {
+        v.push(format!(
+            "Packet reordering - {} out-of-order arrivals (deliberate reordering of the stream)",
+            r.reorder,
+        ));
+    }
     v
 }
 
@@ -138,6 +154,8 @@ pub struct P2pDelay {
     m_starv: u32,
     m_spikes: u32,
     m_bunch: u32,
+    m_dups: u32,
+    m_reorder: u32,
     cum_stall_ms: i64,
     m_worst_loss: f32,
     m_lag_switch: bool,
@@ -176,6 +194,8 @@ impl P2pDelay {
             m_starv: 0,
             m_spikes: 0,
             m_bunch: 0,
+            m_dups: 0,
+            m_reorder: 0,
             cum_stall_ms: 0,
             m_worst_loss: 0.0,
             m_lag_switch: false,
@@ -222,6 +242,8 @@ impl P2pDelay {
             starvations: self.m_starv,
             spikes: self.m_spikes,
             bunches: self.m_bunch,
+            dups: self.m_dups,
+            reorder: self.m_reorder,
             cum_stall_ms: self.cum_stall_ms,
             peak_ms: self.peak_ms,
             baseline_ms: if self.m_baseline == i64::MAX {
@@ -272,12 +294,22 @@ impl P2pDelay {
         }
         let raw = u16be(d, 2)?;
         let seq = self.in_unwrap.push(raw);
+        let prev_max = self.p_max;
         self.p_first = Some(self.p_first.map_or(seq, |f| f.min(seq)));
         self.p_max = Some(self.p_max.map_or(seq, |m| m.max(seq)));
+        let mut flash = None;
         if !self.p_seen.insert(seq) {
             self.p_dups += 1;
+            self.m_dups += 1;
+            flash = Some(Flash::Dup);
+        } else if let Some(m) = prev_max {
+            // A newly-seen sequence below the running max arrived out of order
+            // (a late/reordered packet, as clumsy's "Out of order" produces).
+            if seq < m {
+                self.m_reorder += 1;
+                flash = Some(Flash::Reorder);
+            }
         }
-        let mut flash = None;
         if let Some(prev) = self.last_in_ts {
             let gap_ms = (ts - prev) / 1000;
             if gap_ms > STALL_MS {
@@ -498,6 +530,8 @@ mod tests {
             starvations: 37,
             spikes: 4,
             bunches: 20,
+            dups: 0,
+            reorder: 0,
             cum_stall_ms: 16_200,
             peak_ms: 208,
             baseline_ms: 56,
@@ -520,6 +554,37 @@ mod tests {
         };
         let c = likely_cheats(&r, 600);
         assert!(c.iter().any(|s| s.contains("Lag switch")));
+    }
+
+    #[test]
+    fn duplicate_flashes_and_counts() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        assert_eq!(d.on_in(&game(5), 0), None);
+        assert_eq!(d.on_in(&game(5), 1000), Some(Flash::Dup)); // same seq again
+        assert_eq!(d.report().dups, 1);
+    }
+
+    #[test]
+    fn reorder_flashes_and_counts() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        assert_eq!(d.on_in(&game(5), 0), None);
+        assert_eq!(d.on_in(&game(3), 1000), Some(Flash::Reorder)); // 3 arrives after 5
+        assert_eq!(d.report().reorder, 1);
+    }
+
+    #[test]
+    fn duplication_and_reordering_named() {
+        let r = P2pReport {
+            dups: 400,
+            reorder: 300,
+            have_delay: true,
+            ..Default::default()
+        };
+        let c = likely_cheats(&r, 10 * 60);
+        assert!(c.iter().any(|s| s.contains("duplication")));
+        assert!(c.iter().any(|s| s.contains("reordering")));
     }
 
     #[test]

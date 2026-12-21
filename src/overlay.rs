@@ -42,6 +42,10 @@ pub enum Flash {
     Spike,
     /// Catch-up burst immediately after a stall.
     Bunch,
+    /// A sequence number arrived out of order (late/reordered packet).
+    Reorder,
+    /// A duplicate sequence number arrived.
+    Dup,
 }
 
 impl Flash {
@@ -49,10 +53,12 @@ impl Flash {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rgb(self) -> u32 {
         match self {
-            Flash::Hold => 0xfacc15,   // yellow
-            Flash::Starve => 0xfb923c, // orange
-            Flash::Spike => 0xf87171,  // red
-            Flash::Bunch => 0x60a5fa,  // blue
+            Flash::Hold => 0xfacc15,    // yellow
+            Flash::Starve => 0xfb923c,  // orange
+            Flash::Spike => 0xf87171,   // red
+            Flash::Bunch => 0x60a5fa,   // blue
+            Flash::Reorder => 0xc084fc, // purple
+            Flash::Dup => 0x34d399,     // green
         }
     }
 
@@ -64,6 +70,8 @@ impl Flash {
             Flash::Starve => "STARVE",
             Flash::Spike => "SPIKE",
             Flash::Bunch => "BURST",
+            Flash::Reorder => "REORDER",
+            Flash::Dup => "DUP",
         }
     }
 }
