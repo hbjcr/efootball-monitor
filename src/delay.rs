@@ -51,12 +51,13 @@ const MAX_PLAUSIBLE_SLOTS: i64 = 600;
 /// Accepted client-sequence rate (packets/s) for the sanity check.
 const RATE_MIN: f64 = 30.0;
 const RATE_MAX: f64 = 80.0;
-/// Report a live "delay jumped" event each time the delay climbs this many ms
-/// above the last reported level (so a rising delay prints a trail of steps).
+/// Report a delay change once it differs from the last reported level by at least
+/// this many ms (in either direction).
 const JUMP_MS: i64 = 30;
-/// Re-arm the jump detector only after the delay recedes this far below the last
-/// reported level, so a noisy plateau does not spam repeats (hysteresis).
-const JUMP_REARM_MS: i64 = 60;
+/// The change must persist at least this long before it is reported, so fast sync
+/// transients (the delay sweeping up and back within ~1-2 s) are filtered out and
+/// only sustained changes surface.
+const JUMP_DWELL_US: Micros = 2_500_000;
 
 pub fn slots_to_ms(slots: i64) -> i64 {
     (slots as f64 * SLOT_MS).round() as i64
@@ -111,7 +112,8 @@ pub struct DelayTracker {
     baseline: Option<i64>,
     cur_slots: i64,
     peak_slots: i64,
-    last_jump_ms: Option<i64>,
+    reported_ms: Option<i64>,
+    pend_since: Option<Micros>,
 }
 
 impl Default for DelayTracker {
@@ -137,34 +139,39 @@ impl DelayTracker {
             baseline: None,
             cur_slots: 0,
             peak_slots: 0,
-            last_jump_ms: None,
+            reported_ms: None,
+            pend_since: None,
         }
     }
 
-    /// Returns `Some((current_ms, delta_ms))` the moment the input delay climbs
-    /// at least `JUMP_MS` above the last reported level, so a rising delay is
-    /// surfaced step by step in real time. A fall re-arms it silently.
-    pub fn check_jump(&mut self) -> Option<(i64, i64)> {
+    /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has
+    /// held at least `JUMP_MS` away from the last reported level for at least
+    /// `JUMP_DWELL_US` (positive delta = increased, negative = recovered). The
+    /// dwell filters fast sync transients; a brief spike that reverts is ignored.
+    pub fn check_jump(&mut self, ts: Micros) -> Option<(i64, i64)> {
         if self.state != State::Valid {
             return None;
         }
         let cur = self.cur_ms();
-        match self.last_jump_ms {
+        let Some(level) = self.reported_ms else {
+            self.reported_ms = Some(cur);
+            return None;
+        };
+        if (cur - level).abs() < JUMP_MS {
+            self.pend_since = None;
+            return None;
+        }
+        match self.pend_since {
             None => {
-                self.last_jump_ms = Some(cur);
+                self.pend_since = Some(ts);
                 None
             }
-            Some(level) => {
-                if cur >= level + JUMP_MS {
-                    self.last_jump_ms = Some(cur);
-                    Some((cur, cur - level))
-                } else {
-                    if cur <= level - JUMP_REARM_MS {
-                        self.last_jump_ms = Some(cur);
-                    }
-                    None
-                }
+            Some(t0) if ts - t0 >= JUMP_DWELL_US => {
+                self.reported_ms = Some(cur);
+                self.pend_since = None;
+                Some((cur, cur - level))
             }
+            _ => None,
         }
     }
 
@@ -362,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn jump_fires_once_then_silent() {
+    fn jump_fires_after_dwell_then_silent() {
         let mut d = DelayTracker::new();
         d.reset(false);
         let mut ts = 0i64;
@@ -372,7 +379,7 @@ mod tests {
             d.on_upload(&up(base + k), ts);
             d.on_download(&dn(base + k - 1000));
         }
-        assert_eq!(d.check_jump(), None, "flat baseline: no jump");
+        assert_eq!(d.check_jump(ts), None, "flat baseline anchors at 0");
         // Build ~40 slots of delay by freezing the ack.
         let last = base + 299;
         let frozen = last - 1000;
@@ -384,8 +391,56 @@ mod tests {
         for _ in 0..SMOOTH * 2 {
             d.on_download(&dn(frozen));
         }
-        assert!(d.check_jump().is_some(), "delay climbed: a jump fires");
-        assert_eq!(d.check_jump(), None, "same level: no repeat");
+        // The delay is now elevated, but a jump only fires after it has persisted.
+        assert_eq!(d.check_jump(ts), None, "elevated but dwell not met yet");
+        assert!(
+            d.check_jump(ts + JUMP_DWELL_US).is_some(),
+            "sustained past the dwell: a jump fires"
+        );
+        assert_eq!(
+            d.check_jump(ts + JUMP_DWELL_US + 1),
+            None,
+            "same level: no repeat"
+        );
+    }
+
+    #[test]
+    fn transient_shorter_than_dwell_is_ignored() {
+        let mut d = DelayTracker::new();
+        d.reset(false);
+        let mut ts = 0i64;
+        let base = 10_000u16;
+        for k in 0..300u16 {
+            ts += 18_518;
+            d.on_upload(&up(base + k), ts);
+            d.on_download(&dn(base + k - 1000));
+        }
+        assert_eq!(d.check_jump(ts), None);
+        // Spike the delay briefly...
+        let last = base + 299;
+        for k in 1..=40u16 {
+            ts += 18_518;
+            d.on_upload(&up(last + k), ts);
+            d.on_download(&dn(last - 1000));
+        }
+        for _ in 0..SMOOTH * 2 {
+            d.on_download(&dn(last - 1000));
+        }
+        assert_eq!(d.check_jump(ts), None, "spike starts pending");
+        // ...then it reverts well before the dwell elapses.
+        for k in 41..=120u16 {
+            ts += 18_518;
+            d.on_upload(&up(last + k), ts);
+            d.on_download(&dn(last + k - 1000)); // back in lockstep -> delay ~0
+        }
+        for _ in 0..SMOOTH * 2 {
+            d.on_download(&dn(last + 120 - 1000));
+        }
+        assert_eq!(
+            d.check_jump(ts + 1_000_000),
+            None,
+            "reverted before the dwell: no jump"
+        );
     }
 
     #[test]

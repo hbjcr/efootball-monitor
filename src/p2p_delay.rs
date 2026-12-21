@@ -30,8 +30,8 @@ const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burs
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
 const MAX_OUTSTANDING: usize = 256;
-const JUMP_MS: i64 = 30; // report a delay-jump event per this much climb above the last level
-const JUMP_REARM_MS: i64 = 60; // re-arm only after the delay recedes this far (hysteresis)
+const JUMP_MS: i64 = 30; // report a delay change of at least this many ms (either direction)
+const JUMP_DWELL_US: Micros = 2_500_000; // the change must persist this long (filters sync transients)
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
 const BUCKET_UNSET: i64 = i64::MIN;
@@ -161,7 +161,8 @@ pub struct P2pDelay {
     recent_rtt: Vec<i64>,
     cur_delay_ms: i64,
     have_delay: bool,
-    last_jump_ms: Option<i64>,
+    reported_ms: Option<i64>,
+    pend_since: Option<Micros>,
     peak_ms: i64,
     // match-wide totals (reset only at match start, in reset())
     m_holds: u32,
@@ -211,7 +212,8 @@ impl P2pDelay {
             recent_rtt: Vec::new(),
             cur_delay_ms: 0,
             have_delay: false,
-            last_jump_ms: None,
+            reported_ms: None,
+            pend_since: None,
             peak_ms: 0,
             m_holds: 0,
             m_starv: 0,
@@ -256,30 +258,34 @@ impl P2pDelay {
     pub fn cur_delay_ms(&self) -> i64 {
         self.cur_delay_ms
     }
-    /// Returns `Some((current_ms, delta_ms))` the moment the input delay climbs
-    /// at least `JUMP_MS` above the last reported level. The first reading sets
-    /// the baseline (no event); a fall re-arms it silently.
-    pub fn check_jump(&mut self) -> Option<(i64, i64)> {
+    /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has held
+    /// at least `JUMP_MS` away from the last reported level for `JUMP_DWELL_US`
+    /// (positive = increased, negative = recovered). The first reading sets the
+    /// baseline; the dwell filters fast transients that revert on their own.
+    pub fn check_jump(&mut self, ts: Micros) -> Option<(i64, i64)> {
         if !self.have_delay {
             return None;
         }
         let cur = self.cur_delay_ms;
-        match self.last_jump_ms {
+        let Some(level) = self.reported_ms else {
+            self.reported_ms = Some(cur);
+            return None;
+        };
+        if (cur - level).abs() < JUMP_MS {
+            self.pend_since = None;
+            return None;
+        }
+        match self.pend_since {
             None => {
-                self.last_jump_ms = Some(cur);
+                self.pend_since = Some(ts);
                 None
             }
-            Some(level) => {
-                if cur >= level + JUMP_MS {
-                    self.last_jump_ms = Some(cur);
-                    Some((cur, cur - level))
-                } else {
-                    if cur <= level - JUMP_REARM_MS {
-                        self.last_jump_ms = Some(cur);
-                    }
-                    None
-                }
+            Some(t0) if ts - t0 >= JUMP_DWELL_US => {
+                self.reported_ms = Some(cur);
+                self.pend_since = None;
+                Some((cur, cur - level))
             }
+            _ => None,
         }
     }
     /// Worst smoothed input delay seen so far this match, in ms (0 if none yet).
