@@ -111,7 +111,6 @@ pub struct DelayTracker {
     baseline: Option<i64>,
     cur_slots: i64,
     peak_slots: i64,
-    period_peak: i64,
     last_jump_ms: Option<i64>,
 }
 
@@ -138,7 +137,6 @@ impl DelayTracker {
             baseline: None,
             cur_slots: 0,
             peak_slots: 0,
-            period_peak: 0,
             last_jump_ms: None,
         }
     }
@@ -195,13 +193,6 @@ impl DelayTracker {
     }
     pub fn peak_ms(&self) -> i64 {
         slots_to_ms(self.peak_slots)
-    }
-
-    /// Peak since the last call, then resets the period to the current reading.
-    pub fn take_period_peak(&mut self) -> i64 {
-        let p = self.period_peak;
-        self.period_peak = self.cur_slots;
-        p
     }
 
     /// A local -> server game packet: update the client sequence.
@@ -274,7 +265,6 @@ impl DelayTracker {
             return;
         }
         self.peak_slots = self.peak_slots.max(self.cur_slots);
-        self.period_peak = self.period_peak.max(self.cur_slots);
     }
 
     fn rebase(&mut self) {

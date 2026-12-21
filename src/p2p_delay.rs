@@ -62,7 +62,6 @@ impl Unwrap {
 /// A per-minute summary, returned by [`P2pDelay::take_period`].
 pub struct P2pSummary {
     pub delay_ms: Option<i64>,
-    pub peak_ms: Option<i64>,
     pub loss_pct: f32,
     pub holds: u32,
     pub dups: u32,
@@ -475,14 +474,8 @@ impl P2pDelay {
             s.sort_unstable();
             Some(s[s.len() / 2])
         };
-        let peak = if self.p_rtts.is_empty() {
-            None
-        } else {
-            Some(self.p_peak)
-        };
         let out = P2pSummary {
             delay_ms: delay,
-            peak_ms: peak,
             loss_pct,
             holds: self.p_holds,
             dups: self.p_dups,

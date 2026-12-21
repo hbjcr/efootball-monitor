@@ -261,17 +261,6 @@ impl Monitor {
         }
     }
 
-    /// Worst input delay so far this match, in ms, for the overlay.
-    fn overlay_peak_delay_ms(&self) -> Option<i64> {
-        if self.info.p2p {
-            self.p2p_delay
-                .have_delay()
-                .then(|| self.p2p_delay.peak_ms())
-        } else {
-            self.delay.valid().then(|| self.delay.peak_ms())
-        }
-    }
-
     /// Forward a transient P2P event to the overlay's event lights.
     fn overlay_flash(&self, f: Option<crate::overlay::Flash>) {
         if let (Some(o), Some(k)) = (&self.overlay, f) {
@@ -294,7 +283,6 @@ impl Monitor {
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
-                peak_delay_ms: self.overlay_peak_delay_ms(),
                 lag_ms: if i.p2p && self.p2p_delay.cum_stall_ms() > 0 {
                     Some(self.p2p_delay.cum_stall_ms())
                 } else {
@@ -774,7 +762,7 @@ impl Monitor {
         // Surface each step up in the server-ack delay the moment it happens.
         if let Some((cur, delta)) = self.delay.check_jump() {
             out(format!(
-                "  {YELLOW}!{RESET} {} input delay {cur} ms (+{delta})\n",
+                "  {YELLOW}!{RESET} {} input delay increased {delta} ms (current input delay {cur} ms)\n",
                 fmt_hm(ts),
             ));
             self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
@@ -783,13 +771,11 @@ impl Monitor {
             self.delay_recap_start = ts;
         }
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
-            let peak_s = self.delay.take_period_peak();
             let jit = self.jitter_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay {} ms (peak {} ms){jit}\n",
+                "  {DIM}{}{RESET}  input delay {} ms{jit}\n",
                 fmt_hm(ts),
                 self.delay.cur_ms(),
-                crate::delay::slots_to_ms(peak_s),
             ));
             self.delay_recap_start = ts;
         }
@@ -829,7 +815,7 @@ impl Monitor {
         self.overlay_flash(f);
         if let Some((cur, delta)) = self.p2p_delay.check_jump() {
             out(format!(
-                "  {YELLOW}!{RESET} {} input delay {cur} ms (+{delta})\n",
+                "  {YELLOW}!{RESET} {} input delay increased {delta} ms (current input delay {cur} ms)\n",
                 fmt_hm(ts),
             ));
             self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
@@ -842,9 +828,9 @@ impl Monitor {
             return;
         }
         let s = self.p2p_delay.take_period();
-        let delay = match (s.delay_ms, s.peak_ms) {
-            (Some(d), Some(p)) => format!("input delay {d} ms (peak {p})"),
-            _ => "input delay --".to_string(),
+        let delay = match s.delay_ms {
+            Some(d) => format!("input delay {d} ms"),
+            None => "input delay --".to_string(),
         };
         let mut extra = format!("opp stream: loss {:.1}%", s.loss_pct);
         if s.holds > 0 {
