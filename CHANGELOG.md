@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-beta.8 — 2026-12-21
+
+* **Per-minute peak input delay is back in the recap line** (`input delay 0 ms (peak 37 ms)`). beta.7 had removed it,
+  which hid *brief* delay spikes: the live delay-change events are debounced (they only report changes that persist
+  ~2.5 s, to filter kickoff/sync transients), so a short spike that reverts leaves no trace. On a match that looks quiet
+  at the current-delay level, the per-minute peak reveals recurring brief spikes — e.g. a steady stream of short ~37 ms
+  excursions every few seconds, the cadence of a per-client resync. The current delay stays the headline each minute;
+  the peak sits beside it so nothing brief is lost. The overlay stays current-only, and the end-of-match summary still
+  reports the sustained peak.
+
 ## 0.1.0-beta.7 — 2026-12-21
 
 * **Input delay in milliseconds, everywhere.** The "slots" unit is gone from the live output, the overlay and the

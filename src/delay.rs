@@ -112,6 +112,7 @@ pub struct DelayTracker {
     baseline: Option<i64>,
     cur_slots: i64,
     peak_slots: i64,
+    period_peak: i64,
     sum_slots: i64,
     n_samples: u64,
     reported_ms: Option<i64>,
@@ -144,6 +145,7 @@ impl DelayTracker {
             baseline: None,
             cur_slots: 0,
             peak_slots: 0,
+            period_peak: 0,
             sum_slots: 0,
             n_samples: 0,
             reported_ms: None,
@@ -312,8 +314,17 @@ impl DelayTracker {
             return;
         }
         self.peak_slots = self.peak_slots.max(self.cur_slots);
+        self.period_peak = self.period_peak.max(self.cur_slots);
         self.sum_slots += self.cur_slots;
         self.n_samples += 1;
+    }
+
+    /// Worst delay in the current recap period (ms), then resets for the next
+    /// period. Surfaces brief spikes that the sustained-change events filter out.
+    pub fn take_period_peak_ms(&mut self) -> i64 {
+        let p = self.period_peak;
+        self.period_peak = self.cur_slots;
+        slots_to_ms(p)
     }
 
     fn rebase(&mut self) {
