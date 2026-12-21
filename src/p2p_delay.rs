@@ -30,6 +30,9 @@ const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burs
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
 const MAX_OUTSTANDING: usize = 256;
+const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
+const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
+const BUCKET_UNSET: i64 = i64::MIN;
 
 fn u16be(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
@@ -75,6 +78,8 @@ pub struct P2pReport {
     pub bunches: u32,
     pub dups: u32,
     pub reorder: u32,
+    pub collapse_s: u32,
+    pub min_rate: u32,
     pub cum_stall_ms: i64,
     pub peak_ms: i64,
     pub baseline_ms: i64,
@@ -102,6 +107,13 @@ pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<String> {
             "Stream throttling (hold-and-release) - {} inbound stalls, ~{:.1}s of accumulated lag, {loss}",
             r.holds,
             r.cum_stall_ms as f32 / 1000.0,
+        ));
+    }
+    // Sustained low throughput (not bursty stalls): a bandwidth cap.
+    if r.collapse_s >= 5 {
+        v.push(format!(
+            "Bandwidth cap (sustained throughput collapse) - inbound rate held near {}/s (normal ~54/s) for {}s",
+            r.min_rate, r.collapse_s,
         ));
     }
     // Round-trip spikes far above the match's clean baseline: latency injection.
@@ -160,6 +172,14 @@ pub struct P2pDelay {
     m_worst_loss: f32,
     m_lag_switch: bool,
     m_baseline: i64,
+    // most recent disruption (hold/starve/spike), for forced-disconnect detection
+    last_event: Option<Micros>,
+    // inbound throughput, counted in 1-second wall-clock buckets
+    cur_bucket: i64,
+    cur_bucket_count: u32,
+    buckets_seen: u32,
+    m_collapse_s: u32,
+    m_min_rate: u32,
     // per-period accumulators
     in_unwrap: Unwrap,
     last_in_ts: Option<Micros>,
@@ -200,6 +220,12 @@ impl P2pDelay {
             m_worst_loss: 0.0,
             m_lag_switch: false,
             m_baseline: i64::MAX,
+            last_event: None,
+            cur_bucket: BUCKET_UNSET,
+            cur_bucket_count: 0,
+            buckets_seen: 0,
+            m_collapse_s: 0,
+            m_min_rate: u32::MAX,
             in_unwrap: Unwrap::default(),
             last_in_ts: None,
             p_first: None,
@@ -235,6 +261,22 @@ impl P2pDelay {
     pub fn cum_stall_ms(&self) -> i64 {
         self.cum_stall_ms
     }
+    /// Timestamp of the most recent disruption (hold/starve/spike), if any.
+    pub fn last_event(&self) -> Option<Micros> {
+        self.last_event
+    }
+    /// Score a completed 1-second throughput bucket: a sustained low (non-zero)
+    /// packet rate is a bandwidth cap. Empty buckets are stalls (holds), skipped.
+    fn finalize_bucket(&mut self) {
+        self.buckets_seen += 1;
+        if self.buckets_seen > WARMUP_BUCKETS {
+            let c = self.cur_bucket_count;
+            if c > 0 && c < RATE_LOW {
+                self.m_collapse_s += 1;
+                self.m_min_rate = self.m_min_rate.min(c);
+            }
+        }
+    }
     /// Snapshot of the match-wide signals, for the post-match summary.
     pub fn report(&self) -> P2pReport {
         P2pReport {
@@ -244,6 +286,12 @@ impl P2pDelay {
             bunches: self.m_bunch,
             dups: self.m_dups,
             reorder: self.m_reorder,
+            collapse_s: self.m_collapse_s,
+            min_rate: if self.m_min_rate == u32::MAX {
+                0
+            } else {
+                self.m_min_rate
+            },
             cum_stall_ms: self.cum_stall_ms,
             peak_ms: self.peak_ms,
             baseline_ms: if self.m_baseline == i64::MAX {
@@ -277,6 +325,7 @@ impl P2pDelay {
             if !self.in_starv {
                 self.p_starv += 1;
                 self.m_starv += 1;
+                self.last_event = Some(ts);
                 flash = Some(Flash::Starve);
             }
             self.in_starv = true;
@@ -294,6 +343,18 @@ impl P2pDelay {
         }
         let raw = u16be(d, 2)?;
         let seq = self.in_unwrap.push(raw);
+        // Inbound throughput, per 1-second bucket. A sustained low (but non-zero)
+        // packet rate is a bandwidth cap; a full stall is a hold, counted below.
+        let bucket = ts / 1_000_000;
+        if self.cur_bucket == BUCKET_UNSET {
+            self.cur_bucket = bucket;
+        }
+        if bucket != self.cur_bucket {
+            self.finalize_bucket();
+            self.cur_bucket = bucket;
+            self.cur_bucket_count = 0;
+        }
+        self.cur_bucket_count += 1;
         let prev_max = self.p_max;
         self.p_first = Some(self.p_first.map_or(seq, |f| f.min(seq)));
         self.p_max = Some(self.p_max.map_or(seq, |m| m.max(seq)));
@@ -317,6 +378,7 @@ impl P2pDelay {
                 self.m_holds += 1;
                 self.cum_stall_ms += (gap_ms - NOMINAL_MS).max(0);
                 self.just_held = true;
+                self.last_event = Some(ts);
                 flash = Some(Flash::Hold);
             } else if self.just_held && gap_ms < BUNCH_MS {
                 self.just_held = false;
@@ -347,6 +409,7 @@ impl P2pDelay {
                         // A round-trip far above the running baseline is a spike.
                         if net >= SPIKE_MS && net >= self.cur_delay_ms * 3 {
                             self.m_spikes += 1;
+                            self.last_event = Some(ts);
                             flash = Some(Flash::Spike);
                         }
                     }
@@ -532,6 +595,8 @@ mod tests {
             bunches: 20,
             dups: 0,
             reorder: 0,
+            collapse_s: 0,
+            min_rate: 0,
             cum_stall_ms: 16_200,
             peak_ms: 208,
             baseline_ms: 56,
@@ -572,6 +637,50 @@ mod tests {
         assert_eq!(d.on_in(&game(5), 0), None);
         assert_eq!(d.on_in(&game(3), 1000), Some(Flash::Reorder)); // 3 arrives after 5
         assert_eq!(d.report().reorder, 1);
+    }
+
+    #[test]
+    fn throughput_collapse_counts() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        // ~30 packets/s (below the ~54/s nominal) across several seconds.
+        let mut seq = 0u16;
+        for sec in 0..9i64 {
+            for i in 0..30i64 {
+                d.on_in(&game(seq), sec * 1_000_000 + i * 33_000);
+                seq += 1;
+            }
+        }
+        let r = d.report();
+        assert!(r.collapse_s >= 1, "collapse_s={}", r.collapse_s);
+        assert!(
+            r.min_rate > 0 && r.min_rate < RATE_LOW,
+            "min_rate={}",
+            r.min_rate
+        );
+    }
+
+    #[test]
+    fn bandwidth_cap_named() {
+        let r = P2pReport {
+            collapse_s: 8,
+            min_rate: 28,
+            have_delay: true,
+            ..Default::default()
+        };
+        assert!(likely_cheats(&r, 600)
+            .iter()
+            .any(|s| s.contains("Bandwidth cap")));
+    }
+
+    #[test]
+    fn last_event_set_on_hold() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        assert_eq!(d.last_event(), None);
+        d.on_in(&game(0), 0);
+        d.on_in(&game(1), 100_000); // a hold
+        assert_eq!(d.last_event(), Some(100_000));
     }
 
     #[test]

@@ -157,6 +157,10 @@ pub struct Monitor {
     psp_loss_prev: f32,
     last_p2p: Micros,
     last_psp: Micros,
+    /// Last packet time and opponent IP of the most recent P2P match, to spot a
+    /// quick reconnect to the same opponent (a disconnect/void attempt).
+    last_end_stream_ts: Micros,
+    last_end_ip: String,
     match_count: u32,
     /// Recent latency samples for the live graph.
     graph: Vec<i64>,
@@ -199,6 +203,8 @@ impl Monitor {
             psp_loss_prev: 0.0,
             last_p2p: 0,
             last_psp: 0,
+            last_end_stream_ts: 0,
+            last_end_ip: String::new(),
             match_count: 1,
             graph: Vec::new(),
             recap: Vec::new(),
@@ -676,6 +682,16 @@ impl Monitor {
                 "  {DIM}(add the IP2Location files to see where your opponent is){RESET}\n"
             ));
         }
+        // A fresh P2P stream to the same opponent seconds after the last one ended
+        // is a reconnect, not a new game - the hallmark of a disconnect/void attempt.
+        if i.p2p && self.last_end_stream_ts > 0 && self.last_end_ip == i.ip {
+            let gap = (self.now - self.last_end_stream_ts) / 1_000_000;
+            if (0..20).contains(&gap) {
+                s.push_str(&format!(
+                    "  {YELLOW}!{RESET} Reconnect after a {gap}s disconnect to the same opponent - likely a void/disconnect attempt, not a new match\n"
+                ));
+            }
+        }
         if self.cfg.show_ip {
             s.push_str(&format!(
                 "  {DIM}you: {}:{}{RESET}\n",
@@ -920,6 +936,19 @@ impl Monitor {
                         "  {DIM}A clean connection does not produce this pattern.{RESET}\n"
                     ));
                 }
+                // The stream stopping within ~2 s of a disruption looks like the
+                // connection was pulled mid-play rather than a natural full-time end.
+                // Only noted alongside detected manipulation, to avoid false alarms.
+                let cut_during_disruption = !cheats.is_empty()
+                    && self
+                        .p2p_delay
+                        .last_event()
+                        .is_some_and(|e| self.last_p2p >= e && self.last_p2p - e <= 2_000_000);
+                if cut_during_disruption {
+                    out(format!(
+                        "    {YELLOW}\u{2022}{RESET} Stream cut moments after a disruption - possible forced disconnect / void attempt (watch for a quick reconnect)\n"
+                    ));
+                }
             }
             if elapsed > 90 {
                 self.log_match(elapsed);
@@ -934,6 +963,11 @@ impl Monitor {
                 "  {DIM}Match ended after {} (declined, cancelled, or the game switched to TCP){RESET}\n",
                 fmt_duration(elapsed)
             ));
+        }
+        // Remember how this P2P match ended, to spot a quick reconnect next time.
+        if self.info.p2p {
+            self.last_end_stream_ts = self.last_p2p;
+            self.last_end_ip = self.info.ip.clone();
         }
         self.info = MatchInfo {
             print_count: 0,

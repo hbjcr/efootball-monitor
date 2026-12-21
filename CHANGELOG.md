@@ -19,10 +19,19 @@
 * **Packet duplication and reordering detection.** Added two inbound-stream signals that round out coverage of generic
   network-manipulation tools (clumsy, Network Emulator, etc.): duplicate sequence numbers and out-of-order arrivals.
   The game never reuses a sequence number and real captures show zero of either, so any meaningful count is injected.
-  Both appear live in the overlay (`DUP` / `REORDER`) and in the post-match summary. This brings detectable coverage to
-  five of clumsy's six functions — lag, drop, throttle, duplicate, out-of-order — leaving only payload *tamper*, which
-  is invisible by design because the P2P payload is encrypted (a corrupted body is indistinguishable from valid
-  ciphertext without the game's key; only header corruption shows, as loss).
+  Both appear live in the overlay (`DUP` / `REORDER`) and in the post-match summary.
+* **Bandwidth-cap detection.** Measures inbound throughput in 1-second buckets; a sustained rate well below the ~54/s
+  nominal (which the hold detector misses, because a cap is steady rather than a sharp gap) is named as a bandwidth cap
+  in the summary, with the held rate and duration. Covers clumsy 0.3's new *Bandwidth* function.
+* **Forced-disconnect / void detection.** Two signals for a pulled connection: the summary now flags a stream cut
+  within ~2 s of a disruption ("possible forced disconnect / void attempt"), and a fresh P2P stream to the *same*
+  opponent within 20 s of the last one ending is called out as a reconnect/void rather than mislabelled as a new match.
+  This is the practical counterpart to clumsy 0.3's *Set TCP RST* (a TCP reset can't touch the UDP game stream
+  directly; what matters is the disconnect it forces, which these catch).
+* **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
+  signature (lag, drop, throttle, duplicate, out-of-order), plus bandwidth and the disconnect forced by Set TCP RST by
+  effect. Only payload *tamper* stays invisible by design — the P2P payload is encrypted, so a corrupted body is
+  indistinguishable from valid ciphertext without the game's key; only header corruption shows, as loss.
 
 ## 0.1.0-beta.5 — 2026-12-20
 
