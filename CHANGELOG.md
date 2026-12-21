@@ -30,12 +30,13 @@
   directly; what matters is the disconnect it forces, which these catch).
 * **Live input-delay tracking + plainer wording.** Input delay is now reported entirely in **ms** (the "slots" unit is
   gone from the live output, the overlay and the summary). Each step up in the delay is surfaced the moment it happens
-  as a `! <time> input delay <N> ms (+<delta>)` event (with a `DELAY ↑` flash in the overlay), so a rising delay prints
-  a live trail instead of only appearing at the whistle — this works in both client-server (the server-ack delay) and
-  peer-to-peer. A short recovery is required before the detector re-arms, so a noisy plateau doesn't spam repeats. The
-  overlay delay readout now also shows the match peak alongside the current value. Terminology aligned to standard
-  terms: "bunched" → **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact,
-  "**99% within N ms**".
+  as a `! <time> input delay increased <delta> ms (current input delay <N> ms)` event (with a `DELAY ↑` flash in the
+  overlay), so a rising delay prints a live trail instead of only appearing at the whistle — this works in both
+  client-server (the server-ack delay) and peer-to-peer. A short recovery is required before the detector re-arms, so a
+  noisy plateau doesn't spam repeats. The live views (overlay and per-minute line) show the current delay only; the
+  match peak is reported once, in the end-of-match summary. Terminology aligned to standard terms: "bunched" →
+  **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact, "**99% within N
+  ms**".
 * **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
   signature (lag, drop, throttle, duplicate, out-of-order), plus bandwidth and the disconnect forced by Set TCP RST by
   effect. Only payload *tamper* stays invisible by design — the P2P payload is encrypted, so a corrupted body is
