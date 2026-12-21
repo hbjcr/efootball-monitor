@@ -16,6 +16,13 @@
   lag-switch bursts (one-sided loss with a flat round-trip). A clean match says so instead, and notes that receive-side
   or engine cheats leave no network signature. Example, from a real manipulated match: 106 stalls / ~14 s of lag, delay
   peaking 208 ms over a 58 ms baseline, 117 starvation reports.
+* **Packet duplication and reordering detection.** Added two inbound-stream signals that round out coverage of generic
+  network-manipulation tools (clumsy, Network Emulator, etc.): duplicate sequence numbers and out-of-order arrivals.
+  The game never reuses a sequence number and real captures show zero of either, so any meaningful count is injected.
+  Both appear live in the overlay (`DUP` / `REORDER`) and in the post-match summary. This brings detectable coverage to
+  five of clumsy's six functions — lag, drop, throttle, duplicate, out-of-order — leaving only payload *tamper*, which
+  is invisible by design because the P2P payload is encrypted (a corrupted body is indistinguishable from valid
+  ciphertext without the game's key; only header corruption shows, as loss).
 
 ## 0.1.0-beta.5 — 2026-12-20
 
