@@ -765,9 +765,7 @@ impl Monitor {
         // Surface each sustained change in the server-ack delay as it happens.
         if let Some((cur, delta)) = self.delay.check_jump(ts) {
             out(self.delay_change_line(ts, cur, delta));
-            if delta > 0 {
-                self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
-            }
+            self.overlay_flash(Some(delay_flash(delta)));
         }
         if self.delay_recap_start == 0 {
             self.delay_recap_start = ts;
@@ -833,9 +831,7 @@ impl Monitor {
         self.overlay_flash(f);
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
             out(self.delay_change_line(ts, cur, delta));
-            if delta > 0 {
-                self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
-            }
+            self.overlay_flash(Some(delay_flash(delta)));
         }
         self.jitter.on_in(ts);
         if self.p2p_delay_recap_start == 0 {
@@ -1127,6 +1123,15 @@ fn csv_field(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
+    }
+}
+
+/// The overlay event for a delay change: up (climbing) or down (recovered).
+fn delay_flash(delta: i64) -> crate::overlay::Flash {
+    if delta > 0 {
+        crate::overlay::Flash::DelayUp
+    } else {
+        crate::overlay::Flash::DelayDown
     }
 }
 

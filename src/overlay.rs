@@ -48,6 +48,8 @@ pub enum Flash {
     Dup,
     /// Input delay stepped up (the live "delay is climbing" event).
     DelayUp,
+    /// Input delay stepped down (recovered).
+    DelayDown,
 }
 
 impl Flash {
@@ -55,13 +57,14 @@ impl Flash {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rgb(self) -> u32 {
         match self {
-            Flash::Hold => 0xfacc15,    // yellow
-            Flash::Starve => 0xfb923c,  // orange
-            Flash::Spike => 0xf87171,   // red
-            Flash::Bunch => 0x60a5fa,   // blue
-            Flash::Reorder => 0xc084fc, // purple
-            Flash::Dup => 0x34d399,     // green
-            Flash::DelayUp => 0xf87171, // red
+            Flash::Hold => 0xfacc15,      // yellow
+            Flash::Starve => 0xfb923c,    // orange
+            Flash::Spike => 0xf87171,     // red
+            Flash::Bunch => 0x60a5fa,     // blue
+            Flash::Reorder => 0xc084fc,   // purple
+            Flash::Dup => 0x34d399,       // green
+            Flash::DelayUp => 0xf87171,   // red
+            Flash::DelayDown => 0x4ade80, // green
         }
     }
 
@@ -76,6 +79,7 @@ impl Flash {
             Flash::Reorder => "REORDER",
             Flash::Dup => "DUP",
             Flash::DelayUp => "DELAY \u{2191}",
+            Flash::DelayDown => "DELAY \u{2193}",
         }
     }
 }
@@ -119,10 +123,13 @@ pub fn lines(s: &Status) -> [String; 3] {
             } else {
                 format!("{whose}: {area}  ·  {ip}")
             };
-            let mut stats = match delay_ms {
-                Some(ms) => format!("{lat}   {loss:.1}% loss   delay {ms} ms"),
-                None => format!("{lat}    {loss:.1}% loss"),
+            // The current input delay is always shown (a permanent readout);
+            // "-- ms" until the first measurement is available.
+            let d = match delay_ms {
+                Some(ms) => format!("{ms} ms"),
+                None => "-- ms".to_string(),
             };
+            let mut stats = format!("{lat}   {loss:.1}% loss   delay {d}");
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
@@ -480,7 +487,7 @@ mod tests {
             [
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
-                "182 ms    2.5% loss".to_string()
+                "182 ms   2.5% loss   delay -- ms".to_string()
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -527,5 +534,6 @@ mod tests {
         assert_eq!(Flash::Spike.label(), "SPIKE");
         assert_eq!(Flash::Bunch.label(), "BURST");
         assert_eq!(Flash::DelayUp.label(), "DELAY \u{2191}");
+        assert_eq!(Flash::DelayDown.label(), "DELAY \u{2193}");
     }
 }
