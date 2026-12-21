@@ -759,13 +759,12 @@ impl Monitor {
         if !self.delay.valid() {
             return;
         }
-        // Surface each step up in the server-ack delay the moment it happens.
-        if let Some((cur, delta)) = self.delay.check_jump() {
-            out(format!(
-                "  {YELLOW}!{RESET} {} input delay increased {delta} ms (current input delay {cur} ms)\n",
-                fmt_hm(ts),
-            ));
-            self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+        // Surface each sustained change in the server-ack delay as it happens.
+        if let Some((cur, delta)) = self.delay.check_jump(ts) {
+            out(self.delay_change_line(ts, cur, delta));
+            if delta > 0 {
+                self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+            }
         }
         if self.delay_recap_start == 0 {
             self.delay_recap_start = ts;
@@ -779,6 +778,16 @@ impl Monitor {
             ));
             self.delay_recap_start = ts;
         }
+    }
+
+    /// A live input-delay change line: increased or recovered, with the current total.
+    fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64) -> String {
+        let verb = if delta > 0 { "increased" } else { "recovered" };
+        format!(
+            "  {YELLOW}!{RESET} {} input delay {verb} {} ms (current input delay {cur} ms)\n",
+            fmt_hm(ts),
+            delta.abs(),
+        )
     }
 
     /// Formats the inbound-stream jitter for the current recap period, or "" if
@@ -813,12 +822,11 @@ impl Monitor {
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
-        if let Some((cur, delta)) = self.p2p_delay.check_jump() {
-            out(format!(
-                "  {YELLOW}!{RESET} {} input delay increased {delta} ms (current input delay {cur} ms)\n",
-                fmt_hm(ts),
-            ));
-            self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+        if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
+            out(self.delay_change_line(ts, cur, delta));
+            if delta > 0 {
+                self.overlay_flash(Some(crate::overlay::Flash::DelayUp));
+            }
         }
         self.jitter.on_in(ts);
         if self.p2p_delay_recap_start == 0 {

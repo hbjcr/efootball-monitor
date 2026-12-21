@@ -32,9 +32,12 @@
   gone from the live output, the overlay and the summary). Each step up in the delay is surfaced the moment it happens
   as a `! <time> input delay increased <delta> ms (current input delay <N> ms)` event (with a `DELAY ↑` flash in the
   overlay), so a rising delay prints a live trail instead of only appearing at the whistle — this works in both
-  client-server (the server-ack delay) and peer-to-peer. A short recovery is required before the detector re-arms, so a
-  noisy plateau doesn't spam repeats. The live views (overlay and per-minute line) show the current delay only; the
-  match peak is reported once, in the end-of-match summary. Terminology aligned to standard terms: "bunched" →
+  client-server (the server-ack delay) and peer-to-peer. A change must persist ~2.5 s before it is reported, which
+  filters the fast sync transients (the delay sweeping up and back within a second or two around an engine resync) so
+  only sustained changes surface; a stable delay produces no events. Recoveries are reported too
+  (`... recovered <delta> ms ...`), so every reported change references a value you actually saw. The live views
+  (overlay and per-minute line) show the current delay only; the match peak is reported once, in the end-of-match
+  summary. Terminology aligned to standard terms: "bunched" →
   **bursts**, "micro-stalls" → **late packets**, and the opaque "p99 N" is now stated as its impact, "**99% within N
   ms**".
 * **clumsy coverage.** With the above, detectable coverage reaches five of clumsy 0.3's eight functions by direct
