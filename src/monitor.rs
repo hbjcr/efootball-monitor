@@ -36,6 +36,8 @@ pub struct Config {
     pub max_ping: i64,
     /// Print IP addresses and ports (hidden by default, e.g. for streamers).
     pub show_ip: bool,
+    /// Ring the terminal bell when the input delay increases (live play).
+    pub sound: bool,
 }
 
 impl Default for Config {
@@ -45,6 +47,7 @@ impl Default for Config {
             match_log: None,
             max_ping: 120,
             show_ip: false,
+            sound: false,
         }
     }
 }
@@ -781,10 +784,16 @@ impl Monitor {
     }
 
     /// A live input-delay change line: increased or recovered, with the current total.
+    /// Rings the terminal bell on an increase when sound is enabled.
     fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64) -> String {
         let verb = if delta > 0 { "increased" } else { "recovered" };
+        let bell = if delta > 0 && self.cfg.sound {
+            "\x07"
+        } else {
+            ""
+        };
         format!(
-            "  {YELLOW}!{RESET} {} input delay {verb} {} ms (current input delay {cur} ms)\n",
+            "{bell}  {YELLOW}!{RESET} {} input delay {verb} {} ms (current input delay {cur} ms)\n",
             fmt_hm(ts),
             delta.abs(),
         )
@@ -925,7 +934,7 @@ impl Monitor {
                 format!(
                     " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
                     self.delay.avg_ms(),
-                    self.delay.peak_ms(),
+                    self.delay.peak_sustained_ms(),
                     self.delay.increases(),
                     self.delay.decreases(),
                 )
@@ -933,7 +942,7 @@ impl Monitor {
                 format!(
                     " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
                     self.p2p_delay.avg_ms(),
-                    self.p2p_delay.peak_ms(),
+                    self.p2p_delay.peak_sustained_ms(),
                     self.p2p_delay.increases(),
                     self.p2p_delay.decreases(),
                 )

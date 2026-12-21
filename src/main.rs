@@ -63,6 +63,9 @@ struct DisplayArgs {
     /// Plain ASCII output, for old consoles that show the ping graph as boxes
     #[arg(long, global = true)]
     ascii: bool,
+    /// Don't play a sound (terminal bell) when the input delay increases
+    #[arg(long, global = true)]
+    no_sound: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -357,6 +360,7 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
         match_log: Some(args.match_log.clone()),
         max_ping: display.max_ping,
         show_ip: display.show_ip,
+        sound: !display.no_sound,
     };
     let mut mon = Monitor::new(cfg, local_ips, geo, speed);
     if args.overlay {

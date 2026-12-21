@@ -118,6 +118,7 @@ pub struct DelayTracker {
     pend_since: Option<Micros>,
     n_increases: u32,
     n_decreases: u32,
+    peak_sustained_ms: i64,
 }
 
 impl Default for DelayTracker {
@@ -149,7 +150,15 @@ impl DelayTracker {
             pend_since: None,
             n_increases: 0,
             n_decreases: 0,
+            peak_sustained_ms: 0,
         }
+    }
+
+    /// Highest *sustained* input delay reported this match, in ms. Unlike
+    /// [`peak_ms`](Self::peak_ms) this ignores brief sync transients, because it
+    /// only counts levels that passed the jump dwell.
+    pub fn peak_sustained_ms(&self) -> i64 {
+        self.peak_sustained_ms
     }
 
     /// Average input delay over the match, in ms (0 if none measured yet).
@@ -199,6 +208,7 @@ impl DelayTracker {
                 } else {
                     self.n_decreases += 1;
                 }
+                self.peak_sustained_ms = self.peak_sustained_ms.max(cur);
                 Some((cur, delta))
             }
             _ => None,
