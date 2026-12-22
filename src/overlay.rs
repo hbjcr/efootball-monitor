@@ -24,6 +24,10 @@ pub enum Status {
         delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
+        /// Live send rate of the stream you receive (opponent in P2P, relay in
+        /// C-S) and of your own uploads, in KB/s. 0 until the first second.
+        kbps_in: f32,
+        kbps_out: f32,
     },
 }
 
@@ -103,6 +107,8 @@ pub fn lines(s: &Status) -> [String; 4] {
             loss,
             delay_ms,
             lag_ms,
+            kbps_in,
+            kbps_out,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -133,6 +139,13 @@ pub fn lines(s: &Status) -> [String; 4] {
             let mut stats = format!("{lat}   {loss:.1}% loss   delay {d}");
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
+            }
+            // Live send rates, both sides: down-arrow = what you receive (their
+            // send), up-arrow = your uploads. Shown once a second has been measured.
+            if *kbps_in > 0.0 || *kbps_out > 0.0 {
+                stats.push_str(&format!(
+                    "   \u{2193}{kbps_in:.0} \u{2191}{kbps_out:.0} KB/s"
+                ));
             }
             [head, who, ipline, stats]
         }
@@ -478,6 +491,8 @@ mod tests {
             loss: 2.5,
             delay_ms: None,
             lag_ms: None,
+            kbps_in: 0.0,
+            kbps_out: 0.0,
         };
         assert_eq!(
             lines(&s),
@@ -503,6 +518,8 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(519),
             lag_ms: None,
+            kbps_in: 0.0,
+            kbps_out: 0.0,
         };
         assert_eq!(lines(&s)[3], "42 ms   0.0% loss   delay 519 ms".to_string());
     }
@@ -518,12 +535,34 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(92),
             lag_ms: Some(16200),
+            kbps_in: 0.0,
+            kbps_out: 0.0,
         };
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
         assert_eq!(l[1], "Opponent: USA-Texas-Dallas");
         assert_eq!(l[2], "135.135.200.206");
         assert_eq!(l[3], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
+    }
+
+    #[test]
+    fn match_lines_show_throughput_when_present() {
+        let s = Status::Match {
+            p2p: true,
+            provider: String::new(),
+            area: String::new(),
+            ip: String::new(),
+            latency: 24,
+            loss: 0.0,
+            delay_ms: Some(24),
+            lag_ms: None,
+            kbps_in: 9.0,
+            kbps_out: 11.0,
+        };
+        assert_eq!(
+            lines(&s)[3],
+            "24 ms   0.0% loss   delay 24 ms   \u{2193}9 \u{2191}11 KB/s".to_string()
+        );
     }
 
     #[test]

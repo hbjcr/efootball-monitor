@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0-beta.11 — 2026-12-22
+
+* **Send-rate meter (KB/s), both sides.** New `throughput` tracker measures the wire byte-rate of the stream you
+  send and the stream you receive, in 1-second buckets (KB = 1024 B). Shown **live in the overlay** (`↓<recv>
+  ↑<send> KB/s` on the stats line), in each per-minute recap (`you X KB/s (floor Y), opp/srv A KB/s (floor B)`),
+  and in the summary (`Send rate - …`). The floor is the lowest non-stall second, so a sustained cap on either
+  side's send rate is readable directly.
+* **Scope, stated honestly:** in P2P the inbound stream is the opponent's own upload, so it is literally their
+  send rate. In client-server the inbound is the Konami relay, not the opponent, so it is the server's downstream.
+  A classic download-throttle caps the cheater's *receive* side, which you cannot see; this meter reads what each
+  side *sends*, catching an outbound throttle / send-rate cap.
+* **Conservative P2P `send_rate_cap` signature** (observational): fires only when the opponent's average send rate
+  sits below half of yours with a real baseline, so symmetric healthy play (both ~the same KB/s) stays silent.
+* Byte accounting is taken once per game packet at `on_packet` using the true UDP length + IPv4 header, covering
+  the flow-matched C-S upload stream (whose message type varies per match) so your own send rate is counted.
+
 ## 0.1.0-beta.10 — 2026-12-22
 
 * **Named the detected technique, live and in the summary, for both P2P and client-server.** Previously only P2P

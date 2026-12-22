@@ -18,6 +18,7 @@ mod packet;
 mod probe;
 mod replay;
 mod speed;
+mod throughput;
 mod util;
 
 use std::io::BufRead;
