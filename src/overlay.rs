@@ -86,11 +86,12 @@ impl Flash {
 
 /// Text lines shown by the window (also used by tests).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn lines(s: &Status) -> [String; 3] {
+pub fn lines(s: &Status) -> [String; 4] {
     match s {
         Status::Waiting => [
             "efootball-monitor".into(),
             "Waiting for a match...".into(),
+            String::new(),
             String::new(),
         ],
         Status::Match {
@@ -116,13 +117,13 @@ pub fn lines(s: &Status) -> [String; 3] {
                 "-- ms".into()
             };
             let whose = if *p2p { "Opponent" } else { "Server" };
-            let who = if ip.is_empty() {
-                format!("{whose}: {area}")
-            } else if area.is_empty() {
-                format!("{whose}: {ip}")
+            let who = if area.is_empty() {
+                whose.to_string()
             } else {
-                format!("{whose}: {area}  ·  {ip}")
+                format!("{whose}: {area}")
             };
+            // The opponent/server IP sits on its own line (empty when hidden).
+            let ipline = ip.clone();
             // The current input delay is always shown (a permanent readout);
             // "-- ms" until the first measurement is available.
             let d = match delay_ms {
@@ -133,7 +134,7 @@ pub fn lines(s: &Status) -> [String; 3] {
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
-            [head, who, stats]
+            [head, who, ipline, stats]
         }
     }
 }
@@ -198,7 +199,7 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WIDTH: i32 = 380;
-    const HEIGHT: i32 = 116;
+    const HEIGHT: i32 = 144;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
     const FADE_MS: u128 = 2600;
@@ -416,26 +417,22 @@ mod win {
         SetBkMode(hdc, TRANSPARENT as _);
         let small = font(16, FW_SEMIBOLD as i32);
         let big = font(26, FW_BOLD as i32);
-        let [head, area, stats] = lines(&status);
+        let [head, area, ip, stats] = lines(&status);
         text(hdc, 18, 8, &head, small, 0x9ca3af);
-        text(hdc, 18, 28, &area, big, 0xf9fafb);
+        text(hdc, 18, 30, &area, big, 0xf9fafb);
+        if !ip.is_empty() {
+            text(hdc, 18, 66, &ip, small, 0x9ca3af);
+        }
         if !stats.is_empty() {
             let c = if latency > 0 { accent } else { 0x9ca3af };
-            text(hdc, 18, 62, &stats, small, c);
+            text(hdc, 18, 90, &stats, small, c);
         }
         DeleteObject(small as _);
         DeleteObject(big as _);
 
-        // Version, dim in the bottom-right corner.
+        // Version, dim, up next to the "efootball-monitor" title line.
         let tiny = font(12, FW_NORMAL as i32);
-        text(
-            hdc,
-            WIDTH - 84,
-            HEIGHT - 18,
-            &format!("v{VERSION}"),
-            tiny,
-            0x6b7280,
-        );
+        text(hdc, WIDTH - 100, 11, &format!("v{VERSION}"), tiny, 0x6b7280);
         DeleteObject(tiny as _);
 
         // Event notifications: each event appears as a text label (HOLD / STARVE
@@ -487,6 +484,7 @@ mod tests {
             [
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
+                String::new(),
                 "182 ms   2.5% loss   delay -- ms".to_string()
             ]
         );
@@ -506,7 +504,7 @@ mod tests {
             delay_ms: Some(519),
             lag_ms: None,
         };
-        assert_eq!(lines(&s)[2], "42 ms   0.0% loss   delay 519 ms".to_string());
+        assert_eq!(lines(&s)[3], "42 ms   0.0% loss   delay 519 ms".to_string());
     }
 
     #[test]
@@ -523,8 +521,9 @@ mod tests {
         };
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
-        assert_eq!(l[1], "Opponent: USA-Texas-Dallas  ·  135.135.200.206");
-        assert_eq!(l[2], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
+        assert_eq!(l[1], "Opponent: USA-Texas-Dallas");
+        assert_eq!(l[2], "135.135.200.206");
+        assert_eq!(l[3], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
     }
 
     #[test]
