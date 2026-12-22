@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-beta.10 — 2026-12-22
+
+* **Named the detected technique, live and in the summary, for both P2P and client-server.** Previously only P2P
+  matches got named findings, and only in the end-of-match summary; client-server matches showed just the
+  input-delay numbers. Now each network signature is announced as a live `! … signature: …` line the moment it is
+  first detected (announce-once, no per-recap repeat), and the end summary lists the full set for both modes.
+* **New client-server latency-inflation signature.** CS matches now get their own classifier (`cs_signatures`),
+  since on that leg you see only the relay, not the opponent. It fires on a flat ping while input delay sits high
+  and ratchets up without recovering — the download-throttle / latency-equalisation footprint (the Match 7 case).
+  Tuned to the *sensitive* setting: it also flags a net upward ratchet (more rises than recoveries) before the
+  delay is large. Keyed on time-averaged delay, not peak, so a kickoff warm-up spike does not false-positive
+  (verified: the clean hbj capture with a 481 ms warm-up spike stays clean). Requires a flat, low-loss ping, so a
+  genuinely bad line is not mistaken for inflation.
+* **Wording is observational, not a verdict** — "Network signatures observed this match (you draw the
+  conclusion)" — so the tool states what the stream showed and the player decides, keeping reports credible.
+* `likely_cheats` now returns a stable `(kind, message)` so the live view can announce each signature exactly once.
+
 ## 0.1.0-beta.9 — 2026-12-21
 
 * **Fixed input-delay detection that beta.7 weakened.** beta.7 added a 2.5 s "dwell": a delay change had to hold for a
