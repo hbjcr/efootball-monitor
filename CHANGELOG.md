@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.0-beta.8 — 2026-12-21
+## 0.1.0-beta.9 — 2026-12-21
+
+* **Fixed input-delay detection that beta.7 weakened.** beta.7 added a 2.5 s "dwell": a delay change had to hold for a
+  continuous 2.5 s before it was reported *or counted*. That silently swallowed every brief change — the per-resync
+  spikes and even large momentary excursions — so the end-of-match summary under-reported badly (on one real capture it
+  showed `peak 56 ms, 1 increase` when the delay had in fact touched **481 ms** and moved up and down many times). The
+  dwell is gone. Peak, average, and the increase/decrease counts are now measured every packet, ungated, so the summary
+  peak again matches what the per-minute lines show (481 ms, 907 ms on the test captures — identical to beta.6).
+* **Live delay-change events now coalesce a continuous move into one event.** Instead of one line per 30 ms step (which
+  turned a kickoff warm-up sweep into ~25 lines) or hiding brief spikes entirely, each *excursion* — a move away from a
+  settled level to its turning point — reports once, the instant it reverses by 30 ms or after it stops advancing for
+  0.5 s. A brief spike reports as a rise and then its recovery; a sustained climb reports once, carrying its full size.
+  The summary's increase/decrease counts are these same excursions, so the counts and the live events reconcile.
 
 * **Dropped the macOS build.** Releases now ship **linux-x64** and **windows-x64** only. eFootball has no native macOS
   client (the tool captures your own PC's game traffic), so a macOS binary served no one, and GitHub's macOS CI runners

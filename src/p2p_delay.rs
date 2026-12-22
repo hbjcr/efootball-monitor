@@ -30,8 +30,6 @@ const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burs
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
 const MAX_OUTSTANDING: usize = 256;
-const JUMP_MS: i64 = 30; // report a delay change of at least this many ms (either direction)
-const JUMP_DWELL_US: Micros = 2_500_000; // the change must persist this long (filters sync transients)
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
 const BUCKET_UNSET: i64 = i64::MIN;
@@ -162,13 +160,11 @@ pub struct P2pDelay {
     recent_rtt: Vec<i64>,
     cur_delay_ms: i64,
     have_delay: bool,
-    reported_ms: Option<i64>,
-    pend_since: Option<Micros>,
+    exc: crate::delay::Excursion,
     sum_ms: i64,
     n_delay_samples: u64,
     n_increases: u32,
     n_decreases: u32,
-    peak_sustained_ms: i64,
     peak_ms: i64,
     // match-wide totals (reset only at match start, in reset())
     m_holds: u32,
@@ -218,13 +214,11 @@ impl P2pDelay {
             recent_rtt: Vec::new(),
             cur_delay_ms: 0,
             have_delay: false,
-            reported_ms: None,
-            pend_since: None,
+            exc: crate::delay::Excursion::new(),
             sum_ms: 0,
             n_delay_samples: 0,
             n_increases: 0,
             n_decreases: 0,
-            peak_sustained_ms: 0,
             peak_ms: 0,
             m_holds: 0,
             m_starv: 0,
@@ -277,54 +271,29 @@ impl P2pDelay {
             (self.sum_ms as f64 / self.n_delay_samples as f64).round() as i64
         }
     }
-    /// How many sustained delay increases / recoveries were reported this match.
+    /// How many delay increases / recoveries were reported this match (one per
+    /// completed excursion), matching the live events.
     pub fn increases(&self) -> u32 {
         self.n_increases
     }
     pub fn decreases(&self) -> u32 {
         self.n_decreases
     }
-    /// Highest *sustained* input delay reported this match, in ms (ignores brief
-    /// transients that never passed the jump dwell).
-    pub fn peak_sustained_ms(&self) -> i64 {
-        self.peak_sustained_ms
-    }
-    /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has held
-    /// at least `JUMP_MS` away from the last reported level for `JUMP_DWELL_US`
-    /// (positive = increased, negative = recovered). The first reading sets the
-    /// baseline; the dwell filters fast transients that revert on their own.
+    /// Returns `Some((level_ms, signed_delta_ms))` when a delay excursion completes
+    /// (positive = a rise, negative = a recovery), coalescing a continuous move
+    /// into one event via [`crate::delay::Excursion`]. Each completed excursion is
+    /// counted once, so the summary counts match the live events.
     pub fn check_jump(&mut self, ts: Micros) -> Option<(i64, i64)> {
         if !self.have_delay {
             return None;
         }
-        let cur = self.cur_delay_ms;
-        let Some(level) = self.reported_ms else {
-            self.reported_ms = Some(cur);
-            return None;
-        };
-        if (cur - level).abs() < JUMP_MS {
-            self.pend_since = None;
-            return None;
+        let (level, delta) = self.exc.update(self.cur_delay_ms, ts)?;
+        if delta > 0 {
+            self.n_increases += 1;
+        } else {
+            self.n_decreases += 1;
         }
-        match self.pend_since {
-            None => {
-                self.pend_since = Some(ts);
-                None
-            }
-            Some(t0) if ts - t0 >= JUMP_DWELL_US => {
-                self.reported_ms = Some(cur);
-                self.pend_since = None;
-                let delta = cur - level;
-                if delta > 0 {
-                    self.n_increases += 1;
-                } else {
-                    self.n_decreases += 1;
-                }
-                self.peak_sustained_ms = self.peak_sustained_ms.max(cur);
-                Some((cur, delta))
-            }
-            _ => None,
-        }
+        Some((level, delta))
     }
     /// Worst smoothed input delay seen so far this match, in ms (0 if none yet).
     pub fn peak_ms(&self) -> i64 {
