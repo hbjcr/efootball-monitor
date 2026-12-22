@@ -161,6 +161,8 @@ pub struct Monitor {
     /// Named signatures already announced live this match, so each is reported
     /// once on detection rather than repeated every recap.
     announced: std::collections::HashSet<&'static str>,
+    /// Byte-rate of both directions of the game stream (your send and theirs).
+    throughput: crate::throughput::Throughput,
     last_p2p: Micros,
     last_psp: Micros,
     /// Last packet time and opponent IP of the most recent P2P match, to spot a
@@ -208,6 +210,7 @@ impl Monitor {
             p2p_loss_prev: 0.0,
             psp_loss_prev: 0.0,
             announced: std::collections::HashSet::new(),
+            throughput: crate::throughput::Throughput::new(),
             last_p2p: 0,
             last_psp: 0,
             last_end_stream_ts: 0,
@@ -295,6 +298,8 @@ impl Monitor {
                 } else {
                     None
                 },
+                kbps_in: self.throughput.in_kbps(),
+                kbps_out: self.throughput.out_kbps(),
             });
         }
         if self.cfg.overlay_file.is_none() {
@@ -336,22 +341,49 @@ impl Monitor {
             return;
         }
         let msg = u16::from_be_bytes([p.payload[0], p.payload[1]]);
+        let mut is_game = false;
         if is_psp_msg(msg) {
             self.last_psp = ts;
             self.psp_handler(&src, p.sport, &dst, p.dport, p.payload, ts);
+            is_game = true;
         } else if is_p2p_msg(msg) {
             self.last_p2p = ts;
             self.p2p_handler(&src, p.sport, &dst, p.dport, p.payload, ts);
+            is_game = true;
         }
         // Upload game data carries the client sequence for the input-delay metric.
         // Its message type varies per match, so it is matched by flow (local ->
-        // the current relay server) rather than by type.
+        // the current relay server) rather than by type. This is how the C-S
+        // outbound stream is recognised, so it must count toward the send rate too.
         if self.psp.active
             && self.is_local(&src)
             && dst == self.info.ip
             && p.dport == self.info.port
         {
             self.delay.on_upload(p.payload, ts);
+            is_game = true;
+        }
+        // Account each game packet's wire bytes exactly once (the flag dedups a
+        // packet that matched both a message type and the upload flow).
+        if is_game {
+            self.account_bytes(&src, p.udp_len, ts);
+        }
+    }
+
+    /// Tally a game packet's wire bytes toward the send-rate meter: outbound when
+    /// it came from us, inbound otherwise. Active matches only, so the per-match
+    /// averages and floor are clean.
+    fn account_bytes(&mut self, src: &str, udp_len: u16, ts: Micros) {
+        if !self.info.active {
+            return;
+        }
+        // udp_len already includes the 8-byte UDP header; add the IPv4 header so
+        // this approximates what a bandwidth limiter actually caps (wire bytes).
+        let wire = udp_len as u64 + 20;
+        if self.is_local(src) {
+            self.throughput.add_out(wire, ts);
+        } else {
+            self.throughput.add_in(wire, ts);
         }
     }
 
@@ -565,6 +597,7 @@ impl Monitor {
             self.p2p_delay_recap_start = 0;
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
+            self.throughput = crate::throughput::Throughput::new();
         }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
@@ -778,14 +811,16 @@ impl Monitor {
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
             let peak = self.delay.take_period_peak_ms();
             let jit = self.jitter_clause();
+            let tp = self.throughput_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay {} ms (peak {peak} ms){jit}\n",
+                "  {DIM}{}{RESET}  input delay {} ms (peak {peak} ms){jit}{tp}\n",
                 fmt_hm(ts),
                 self.delay.cur_ms(),
             ));
             self.delay_recap_start = ts;
             let elapsed = (ts - self.info.start) / 1_000_000;
-            let found = self.cs_signatures(elapsed);
+            let mut found = self.cs_signatures(elapsed);
+            found.extend(self.throughput_signature());
             self.announce_new(ts, &found);
         }
     }
@@ -870,6 +905,48 @@ impl Monitor {
         }
     }
 
+    /// Both-sides send-rate readout for a recap line: your uploads and the stream
+    /// you receive (opponent in P2P, relay in C-S), as match avg and sustained
+    /// floor in KB/s. "" until a full second has been measured.
+    fn throughput_clause(&self) -> String {
+        if !self.throughput.have() {
+            return String::new();
+        }
+        let whose = if self.info.p2p { "opp" } else { "srv" };
+        format!(
+            "  ·  you {:.1} KB/s (floor {:.1}), {whose} {:.1} KB/s (floor {:.1})",
+            self.throughput.out_avg(),
+            self.throughput.out_min(),
+            self.throughput.in_avg(),
+            self.throughput.in_min(),
+        )
+    }
+
+    /// A send-rate-cap signature: the opponent's stream sits sustained well below
+    /// your own send rate, the footprint of an outbound throttle on their side.
+    /// P2P only - in C-S the inbound is the relay, not the opponent, so an
+    /// asymmetry there is expected and says nothing about the opponent.
+    fn throughput_signature(&self) -> Option<crate::p2p_delay::Signature> {
+        if !self.info.p2p || !self.throughput.have() {
+            return None;
+        }
+        let out_avg = self.throughput.out_avg();
+        let in_avg = self.throughput.in_avg();
+        let in_min = self.throughput.in_min();
+        // Conservative: needs a real baseline from your side and their average
+        // below half of yours, so symmetric healthy play (both ~10 KB/s) is silent.
+        if out_avg >= 5.0 && in_avg > 0.0 && in_avg < out_avg * 0.5 {
+            Some((
+                "send_rate_cap",
+                format!(
+                    "Possible send-rate cap - opponent sent avg {in_avg:.1} KB/s (floor {in_min:.1}) while you sent {out_avg:.1} KB/s; their outbound is held well below yours",
+                ),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Formats the inbound-stream jitter for the current recap period, or "" if
     /// there were too few samples. Timing-only, so it survives the encrypted
     /// payload and works in both match modes.
@@ -930,8 +1007,9 @@ impl Monitor {
             extra += &format!(", {} starve", s.starvations);
         }
         let jit = self.jitter_clause();
+        let tp = self.throughput_clause();
         out(format!(
-            "  {DIM}{}{RESET}  {delay}  ·  {extra}{jit}\n",
+            "  {DIM}{}{RESET}  {delay}  ·  {extra}{jit}{tp}\n",
             fmt_hm(ts)
         ));
         if s.drop_with_flat_rtt {
@@ -942,7 +1020,8 @@ impl Monitor {
         }
         self.p2p_delay_recap_start = ts;
         let elapsed = (ts - self.info.start) / 1_000_000;
-        let found = crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed);
+        let mut found = crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed);
+        found.extend(self.throughput_signature());
         self.announce_new(ts, &found);
     }
 
@@ -1027,14 +1106,25 @@ impl Monitor {
                 fmt_duration(elapsed),
                 i.max_loss
             ));
+            if self.throughput.have() {
+                let whose = if i.p2p { "opponent" } else { "server" };
+                out(format!(
+                    "  {DIM}Send rate - you {:.1} KB/s avg (floor {:.1}), {whose} {:.1} KB/s avg (floor {:.1}){RESET}\n",
+                    self.throughput.out_avg(),
+                    self.throughput.out_min(),
+                    self.throughput.in_avg(),
+                    self.throughput.in_min(),
+                ));
+            }
             // Named signatures for both modes: P2P reads the opponent's own stream;
             // C-S reads only the relay, so its one readable footprint is latency
             // inflation. Observational - the player draws the conclusion.
-            let cheats = if i.p2p {
+            let mut cheats = if i.p2p {
                 crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed)
             } else {
                 self.cs_signatures(elapsed)
             };
+            cheats.extend(self.throughput_signature());
             if cheats.is_empty() {
                 let clean = if i.p2p {
                     "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
