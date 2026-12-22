@@ -51,13 +51,88 @@ const MAX_PLAUSIBLE_SLOTS: i64 = 600;
 /// Accepted client-sequence rate (packets/s) for the sanity check.
 const RATE_MIN: f64 = 30.0;
 const RATE_MAX: f64 = 80.0;
-/// Report a delay change once it differs from the last reported level by at least
-/// this many ms (in either direction).
+/// A delay move counts once it is at least this many ms away from the last
+/// settled level (in either direction). Smaller wobble is treated as noise.
 const JUMP_MS: i64 = 30;
-/// The change must persist at least this long before it is reported, so fast sync
-/// transients (the delay sweeping up and back within ~1-2 s) are filtered out and
-/// only sustained changes surface.
-const JUMP_DWELL_US: Micros = 2_500_000;
+/// After the delay stops advancing, wait this long with no further move before
+/// reporting a change that never reversed (a rise that then holds). A reversal
+/// of at least `JUMP_MS` reports at once, without waiting. Short enough that a
+/// brief spike still surfaces, unlike the 2.5 s dwell it replaces.
+const SETTLE_US: Micros = 500_000;
+
+/// Coalesces a stream of delay readings into one event per *excursion*: a move
+/// away from a settled level to a turning point. It reports the instant the move
+/// reverses by `JUMP_MS`, or once the move has stopped advancing for `SETTLE_US`
+/// (so a rise that holds is still reported). A continuous ramp therefore yields a
+/// single event carrying its full size, not one per step — while brief spikes,
+/// which the old fixed dwell swallowed, report as a rise and then its recovery.
+/// Counting and peak tracking are deliberately kept out of here (they run per
+/// packet, ungated) so this coalescing never hides a real excursion from them.
+#[derive(Default)]
+pub(crate) struct Excursion {
+    anchor: Option<i64>,
+    extreme: i64,
+    dir: i8,
+    quiet_ts: Micros,
+}
+
+impl Excursion {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds the current delay (ms) at time `ts`. Returns `Some((level, delta))`
+    /// when an excursion completes: `level` is the turning point reached and
+    /// `delta` the signed move from the previous settled level (positive = a rise,
+    /// negative = a recovery); `|delta| >= JUMP_MS` always.
+    pub(crate) fn update(&mut self, cur: i64, ts: Micros) -> Option<(i64, i64)> {
+        let Some(anchor) = self.anchor else {
+            self.anchor = Some(cur);
+            self.quiet_ts = ts;
+            return None;
+        };
+        if self.dir == 0 {
+            let diff = cur - anchor;
+            if diff.abs() >= JUMP_MS {
+                self.dir = diff.signum() as i8;
+                self.extreme = cur;
+                self.quiet_ts = ts;
+            }
+            return None;
+        }
+        let d = self.dir as i64;
+        if (cur - self.extreme) * d > 0 {
+            // Still advancing in the same direction: extend the excursion.
+            self.extreme = cur;
+            self.quiet_ts = ts;
+            return None;
+        }
+        let retreat = (self.extreme - cur) * d;
+        let settled = ts - self.quiet_ts >= SETTLE_US;
+        if retreat < JUMP_MS && !settled {
+            return None;
+        }
+        let level = self.extreme;
+        let delta = level - anchor;
+        self.anchor = Some(level);
+        if retreat >= JUMP_MS {
+            // Reversed: open the opposite excursion straight away.
+            let ndiff = cur - level;
+            self.dir = if ndiff.abs() >= JUMP_MS {
+                ndiff.signum() as i8
+            } else {
+                0
+            };
+            self.extreme = cur;
+        } else {
+            // Stalled in place: the move is done.
+            self.dir = 0;
+            self.extreme = level;
+        }
+        self.quiet_ts = ts;
+        Some((level, delta))
+    }
+}
 
 pub fn slots_to_ms(slots: i64) -> i64 {
     (slots as f64 * SLOT_MS).round() as i64
@@ -115,11 +190,9 @@ pub struct DelayTracker {
     period_peak: i64,
     sum_slots: i64,
     n_samples: u64,
-    reported_ms: Option<i64>,
-    pend_since: Option<Micros>,
+    exc: Excursion,
     n_increases: u32,
     n_decreases: u32,
-    peak_sustained_ms: i64,
 }
 
 impl Default for DelayTracker {
@@ -148,19 +221,10 @@ impl DelayTracker {
             period_peak: 0,
             sum_slots: 0,
             n_samples: 0,
-            reported_ms: None,
-            pend_since: None,
+            exc: Excursion::new(),
             n_increases: 0,
             n_decreases: 0,
-            peak_sustained_ms: 0,
         }
-    }
-
-    /// Highest *sustained* input delay reported this match, in ms. Unlike
-    /// [`peak_ms`](Self::peak_ms) this ignores brief sync transients, because it
-    /// only counts levels that passed the jump dwell.
-    pub fn peak_sustained_ms(&self) -> i64 {
-        self.peak_sustained_ms
     }
 
     /// Average input delay over the match, in ms (0 if none measured yet).
@@ -179,42 +243,22 @@ impl DelayTracker {
         self.n_decreases
     }
 
-    /// Returns `Some((current_ms, signed_delta_ms))` when the input delay has
-    /// held at least `JUMP_MS` away from the last reported level for at least
-    /// `JUMP_DWELL_US` (positive delta = increased, negative = recovered). The
-    /// dwell filters fast sync transients; a brief spike that reverts is ignored.
+    /// Returns `Some((level_ms, signed_delta_ms))` when a delay excursion completes
+    /// (positive delta = a rise, negative = a recovery), coalescing a continuous
+    /// move into one event via [`Excursion`]. Each completed excursion is counted
+    /// as one increase or decrease, so the summary counts match the live events.
     pub fn check_jump(&mut self, ts: Micros) -> Option<(i64, i64)> {
         if self.state != State::Valid {
             return None;
         }
         let cur = self.cur_ms();
-        let Some(level) = self.reported_ms else {
-            self.reported_ms = Some(cur);
-            return None;
-        };
-        if (cur - level).abs() < JUMP_MS {
-            self.pend_since = None;
-            return None;
+        let (level, delta) = self.exc.update(cur, ts)?;
+        if delta > 0 {
+            self.n_increases += 1;
+        } else {
+            self.n_decreases += 1;
         }
-        match self.pend_since {
-            None => {
-                self.pend_since = Some(ts);
-                None
-            }
-            Some(t0) if ts - t0 >= JUMP_DWELL_US => {
-                self.reported_ms = Some(cur);
-                self.pend_since = None;
-                let delta = cur - level;
-                if delta > 0 {
-                    self.n_increases += 1;
-                } else {
-                    self.n_decreases += 1;
-                }
-                self.peak_sustained_ms = self.peak_sustained_ms.max(cur);
-                Some((cur, delta))
-            }
-            _ => None,
-        }
+        Some((level, delta))
     }
 
     /// Starts tracking for a new match. Only client-server matches are measured;
@@ -422,78 +466,104 @@ mod tests {
     }
 
     #[test]
-    fn jump_fires_after_dwell_then_silent() {
-        let mut d = DelayTracker::new();
-        d.reset(false);
+    fn excursion_ramp_coalesces_to_one_event() {
+        // A continuous climb to a plateau must yield ONE event carrying the full
+        // size (not one per step), reported once the delay settles.
+        let mut e = Excursion::new();
         let mut ts = 0i64;
-        let base = 10_000u16;
-        for k in 0..300u16 {
+        assert_eq!(e.update(0, ts), None, "first reading just anchors");
+        for step in (30..=200).step_by(10) {
             ts += 18_518;
-            d.on_upload(&up(base + k), ts);
-            d.on_download(&dn(base + k - 1000));
+            assert_eq!(e.update(step, ts), None, "still climbing: no event yet");
         }
-        assert_eq!(d.check_jump(ts), None, "flat baseline anchors at 0");
-        // Build ~40 slots of delay by freezing the ack.
-        let last = base + 299;
-        let frozen = last - 1000;
-        for k in 1..=40u16 {
-            ts += 18_518;
-            d.on_upload(&up(last + k), ts);
-            d.on_download(&dn(frozen));
-        }
-        for _ in 0..SMOOTH * 2 {
-            d.on_download(&dn(frozen));
-        }
-        // The delay is now elevated, but a jump only fires after it has persisted.
-        assert_eq!(d.check_jump(ts), None, "elevated but dwell not met yet");
-        assert!(
-            d.check_jump(ts + JUMP_DWELL_US).is_some(),
-            "sustained past the dwell: a jump fires"
-        );
+        // Delay holds at 200; after SETTLE_US a single rise event fires.
+        ts += SETTLE_US;
         assert_eq!(
-            d.check_jump(ts + JUMP_DWELL_US + 1),
-            None,
-            "same level: no repeat"
+            e.update(200, ts),
+            Some((200, 200)),
+            "one coalesced rise of the full 200 ms"
+        );
+        ts += SETTLE_US;
+        assert_eq!(e.update(200, ts), None, "holding: no repeat");
+    }
+
+    #[test]
+    fn excursion_brief_spike_reports_rise_then_recovery() {
+        // Regression guard for the beta.7 dwell: a spike far shorter than the old
+        // 2.5 s dwell must still report — as a rise, then its recovery — rather
+        // than being swallowed.
+        let mut e = Excursion::new();
+        let mut ts = 0i64;
+        assert_eq!(e.update(0, ts), None);
+        ts += 18_518;
+        assert_eq!(e.update(150, ts), None, "spike opens an excursion");
+        // One packet later it has already turned back down.
+        ts += 18_518;
+        assert_eq!(
+            e.update(0, ts),
+            Some((150, 150)),
+            "the spike reports its peak as a rise on reversal"
+        );
+        // The return to baseline reports as a recovery once it settles.
+        ts += SETTLE_US;
+        assert_eq!(
+            e.update(0, ts),
+            Some((0, -150)),
+            "the return reports as a recovery"
         );
     }
 
     #[test]
-    fn transient_shorter_than_dwell_is_ignored() {
+    fn excursion_ignores_subthreshold_wobble() {
+        let mut e = Excursion::new();
+        let mut ts = 0i64;
+        assert_eq!(e.update(0, ts), None);
+        for v in [10, 20, 29, 15, 0, 25] {
+            ts += 18_518 + SETTLE_US; // even with long gaps, wobble under JUMP_MS is silent
+            assert_eq!(e.update(v, ts), None, "{v} ms is within noise");
+        }
+    }
+
+    #[test]
+    fn spike_is_detected_counted_and_peaked_end_to_end() {
+        // Drive the whole tracker through a brief spike the way the monitor does
+        // (check_jump once per download packet). The spike must be counted and
+        // captured by the peak, proving the dwell no longer hides it.
         let mut d = DelayTracker::new();
         d.reset(false);
         let mut ts = 0i64;
         let base = 10_000u16;
+        let pump = |d: &mut DelayTracker, ack: u16, ts: i64| {
+            d.on_download(&dn(ack));
+            d.check_jump(ts)
+        };
         for k in 0..300u16 {
             ts += 18_518;
             d.on_upload(&up(base + k), ts);
-            d.on_download(&dn(base + k - 1000));
+            pump(&mut d, base + k - 1000, ts);
         }
-        assert_eq!(d.check_jump(ts), None);
-        // Spike the delay briefly...
+        // Spike: freeze the ack for a short burst to build delay, per packet.
         let last = base + 299;
         for k in 1..=40u16 {
             ts += 18_518;
             d.on_upload(&up(last + k), ts);
-            d.on_download(&dn(last - 1000));
+            pump(&mut d, last - 1000, ts);
         }
         for _ in 0..SMOOTH * 2 {
-            d.on_download(&dn(last - 1000));
+            ts += 18_518;
+            pump(&mut d, last - 1000, ts);
         }
-        assert_eq!(d.check_jump(ts), None, "spike starts pending");
-        // ...then it reverts well before the dwell elapses.
-        for k in 41..=120u16 {
+        assert!(d.peak_ms() > JUMP_MS, "peak captured the spike");
+        // Return to lockstep -> delay ~0, then let it settle.
+        for k in 41..=160u16 {
             ts += 18_518;
             d.on_upload(&up(last + k), ts);
-            d.on_download(&dn(last + k - 1000)); // back in lockstep -> delay ~0
+            pump(&mut d, last + k - 1000, ts);
         }
-        for _ in 0..SMOOTH * 2 {
-            d.on_download(&dn(last + 120 - 1000));
-        }
-        assert_eq!(
-            d.check_jump(ts + 1_000_000),
-            None,
-            "reverted before the dwell: no jump"
-        );
+        ts += SETTLE_US;
+        pump(&mut d, last + 160 - 1000, ts);
+        assert!(d.increases() >= 1, "the rise was counted");
+        assert!(d.decreases() >= 1, "the recovery was counted");
     }
 
     #[test]

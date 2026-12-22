@@ -932,7 +932,7 @@ impl Monitor {
                 format!(
                     " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
                     self.delay.avg_ms(),
-                    self.delay.peak_sustained_ms(),
+                    self.delay.peak_ms(),
                     self.delay.increases(),
                     self.delay.decreases(),
                 )
@@ -940,7 +940,7 @@ impl Monitor {
                 format!(
                     " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
                     self.p2p_delay.avg_ms(),
-                    self.p2p_delay.peak_sustained_ms(),
+                    self.p2p_delay.peak_ms(),
                     self.p2p_delay.increases(),
                     self.p2p_delay.decreases(),
                 )
