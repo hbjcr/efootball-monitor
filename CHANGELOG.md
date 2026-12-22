@@ -2,6 +2,10 @@
 
 ## 0.1.0-beta.8 — 2026-12-21
 
+* **Dropped the macOS build.** Releases now ship **linux-x64** and **windows-x64** only. eFootball has no native macOS
+  client (the tool captures your own PC's game traffic), so a macOS binary served no one, and GitHub's macOS CI runners
+  had become unavailable for this repo — stalling and cancelling, which blocked the whole release (beta.7 shipped no
+  binaries for this reason). Removing it makes CI reliably green and every release publish.
 * **Overlay is on by default** in live mode. Use `--no-overlay` to hide the always-on-top match window.
 * **IP addresses are shown by default.** Use `--no-show-ip` to hide them (e.g. when streaming). (Was hidden by default
   behind `--show-ip`.)
