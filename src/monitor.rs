@@ -771,9 +771,10 @@ impl Monitor {
             self.delay_recap_start = ts;
         }
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
+            let peak = self.delay.take_period_peak_ms();
             let jit = self.jitter_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay {} ms{jit}\n",
+                "  {DIM}{}{RESET}  input delay {} ms (peak {peak} ms){jit}\n",
                 fmt_hm(ts),
                 self.delay.cur_ms(),
             ));
@@ -841,9 +842,10 @@ impl Monitor {
             return;
         }
         let s = self.p2p_delay.take_period();
-        let delay = match s.delay_ms {
-            Some(d) => format!("input delay {d} ms"),
-            None => "input delay --".to_string(),
+        let delay = match (s.delay_ms, s.peak_ms) {
+            (Some(d), Some(p)) => format!("input delay {d} ms (peak {p} ms)"),
+            (Some(d), None) => format!("input delay {d} ms"),
+            _ => "input delay --".to_string(),
         };
         let mut extra = format!("opp stream: loss {:.1}%", s.loss_pct);
         if s.holds > 0 {
