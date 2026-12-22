@@ -2,6 +2,12 @@
 
 ## 0.1.0-beta.8 — 2026-12-21
 
+* **Overlay is on by default** in live mode. Use `--no-overlay` to hide the always-on-top match window.
+* **IP addresses are shown by default.** Use `--no-show-ip` to hide them (e.g. when streaming). (Was hidden by default
+  behind `--show-ip`.)
+* **Overlay: the opponent/server IP is on its own line**, and the window is a little taller to fit it, so the area/geo
+  line and the IP no longer share one row.
+* **Overlay: the version moved up next to the "efootball-monitor" title**, out of the bottom corner.
 * **Per-minute peak input delay is back in the recap line** (`input delay 0 ms (peak 37 ms)`). beta.7 had removed it,
   which hid *brief* delay spikes: the live delay-change events are debounced (they only report changes that persist
   ~2.5 s, to filter kickoff/sync transients), so a short spike that reverts leaves no trace. On a match that looks quiet

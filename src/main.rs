@@ -57,9 +57,9 @@ struct DisplayArgs {
     /// Flag matches at or above this ping (ms) as far
     #[arg(long, global = true, default_value_t = 120)]
     max_ping: i64,
-    /// Show IP addresses and ports (hidden by default, e.g. when streaming)
+    /// Hide IP addresses and ports (e.g. when streaming); shown by default
     #[arg(long, global = true)]
-    show_ip: bool,
+    no_show_ip: bool,
     /// Plain ASCII output, for old consoles that show the ping graph as boxes
     #[arg(long, global = true)]
     ascii: bool,
@@ -107,9 +107,9 @@ struct LiveArgs {
     /// Folder containing IP2LOCATION-LITE-DB3.BIN / IP2LOCATION-LITE-DB3.IPV6.BIN
     #[arg(long)]
     geo_dir: Option<PathBuf>,
-    /// Show the current match in a small always-on-top window (Windows)
+    /// Hide the always-on-top match window (Windows); shown by default
     #[arg(long)]
-    overlay: bool,
+    no_overlay: bool,
     /// Write live status to this text file (OBS text source, custom overlays)
     #[arg(long)]
     overlay_file: Option<PathBuf>,
@@ -244,7 +244,7 @@ fn main() -> Result<()> {
                 realtime,
                 geo: open_geo(geo_dir),
                 max_ping: cli.display.max_ping,
-                show_ip: cli.display.show_ip,
+                show_ip: !cli.display.no_show_ip,
                 overlay: if overlay {
                     overlay::Overlay::start()
                 } else {
@@ -359,11 +359,11 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
         overlay_file: args.overlay_file.clone(),
         match_log: Some(args.match_log.clone()),
         max_ping: display.max_ping,
-        show_ip: display.show_ip,
+        show_ip: !display.no_show_ip,
         sound: !display.no_sound,
     };
     let mut mon = Monitor::new(cfg, local_ips, geo, speed);
-    if args.overlay {
+    if !args.no_overlay {
         mon.overlay = overlay::Overlay::start();
     }
     let mon = Arc::new(Mutex::new(mon));
