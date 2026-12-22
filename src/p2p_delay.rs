@@ -93,8 +93,13 @@ pub struct P2pReport {
 /// Returns one short line of evidence per finding, worst first. An empty vec
 /// means nothing in the packet stream looked manipulated (which does not rule
 /// out receive-side or engine cheats — those leave no network signature).
-pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<String> {
-    let mut v = Vec::new();
+/// One named network-manipulation signature observed on the stream. `kind` is a
+/// stable tag (so the live view can announce each one once); `msg` is the
+/// observational description shown live and in the summary.
+pub type Signature = (&'static str, String);
+
+pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<Signature> {
+    let mut v: Vec<Signature> = Vec::new();
     let mins = (duration_s.max(60) as f32) / 60.0;
     // Repeated inbound stalls / accumulated lag: hold-and-release throttling.
     if r.holds as f32 / mins >= 2.0 || r.cum_stall_ms >= 3000 {
@@ -103,52 +108,71 @@ pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<String> {
         } else {
             format!("loss up to {:.1}%", r.worst_loss)
         };
-        v.push(format!(
-            "Stream throttling (hold-and-release) - {} inbound stalls, ~{:.1}s of accumulated lag, {loss}",
-            r.holds,
-            r.cum_stall_ms as f32 / 1000.0,
+        v.push((
+            "throttling",
+            format!(
+                "Stream throttling (hold-and-release) - {} inbound stalls, ~{:.1}s of accumulated lag, {loss}",
+                r.holds,
+                r.cum_stall_ms as f32 / 1000.0,
+            ),
         ));
     }
     // Sustained low throughput (not bursty stalls): a bandwidth cap.
     if r.collapse_s >= 5 {
-        v.push(format!(
-            "Bandwidth cap (sustained throughput collapse) - inbound rate held near {}/s (normal ~54/s) for {}s",
-            r.min_rate, r.collapse_s,
+        v.push((
+            "bandwidth_cap",
+            format!(
+                "Bandwidth cap (sustained throughput collapse) - inbound rate held near {}/s (normal ~54/s) for {}s",
+                r.min_rate, r.collapse_s,
+            ),
         ));
     }
     // Round-trip spikes far above the match's clean baseline: latency injection.
     if r.spikes >= 2 || (r.peak_ms >= SPIKE_MS && r.peak_ms >= r.baseline_ms.max(1) * 3) {
-        v.push(format!(
-            "Injected latency spikes - input delay peaked at {} ms (baseline ~{} ms)",
-            r.peak_ms, r.baseline_ms,
+        v.push((
+            "latency_spikes",
+            format!(
+                "Injected latency spikes - input delay peaked at {} ms (baseline ~{} ms)",
+                r.peak_ms, r.baseline_ms,
+            ),
         ));
     }
     // Our client repeatedly reports it is not receiving their frames.
     if r.starvations as f32 / mins >= 1.0 || r.starvations >= 10 {
-        v.push(format!(
-            "Frame starvation - your client reported not receiving their frames {} times (they withhold their outbound stream)",
-            r.starvations,
+        v.push((
+            "starvation",
+            format!(
+                "Frame starvation - your client reported not receiving their frames {} times (they withhold their outbound stream)",
+                r.starvations,
+            ),
         ));
     }
     // One-sided loss with a flat round-trip: lag switch / deliberate drops.
     if r.lag_switch {
-        v.push(
+        v.push((
+            "lag_switch",
             "Lag switch - bursts of one-sided packet loss while the round-trip stayed flat (deliberate drops)"
                 .to_string(),
-        );
+        ));
     }
     // Duplicate sequence numbers: the game never reuses a seq, so any is injected.
     if r.dups as f32 / mins >= 2.0 || r.dups >= 20 {
-        v.push(format!(
-            "Packet duplication - {} duplicate frames (the game never reuses a sequence number, so these are injected)",
-            r.dups,
+        v.push((
+            "duplication",
+            format!(
+                "Packet duplication - {} duplicate frames (the game never reuses a sequence number, so these are injected)",
+                r.dups,
+            ),
         ));
     }
     // Out-of-order arrivals beyond the ~none a healthy stream produces.
     if r.reorder as f32 / mins >= 2.0 || r.reorder >= 20 {
-        v.push(format!(
-            "Packet reordering - {} out-of-order arrivals (deliberate reordering of the stream)",
-            r.reorder,
+        v.push((
+            "reordering",
+            format!(
+                "Packet reordering - {} out-of-order arrivals (deliberate reordering of the stream)",
+                r.reorder,
+            ),
         ));
     }
     v
@@ -652,9 +676,9 @@ mod tests {
         };
         let c = likely_cheats(&r, 24 * 60);
         assert_eq!(c.len(), 3);
-        assert!(c[0].contains("throttling"));
-        assert!(c[1].contains("latency"));
-        assert!(c[2].contains("starvation"));
+        assert!(c[0].1.contains("throttling"));
+        assert!(c[1].1.contains("latency"));
+        assert!(c[2].1.contains("starvation"));
     }
 
     #[test]
@@ -664,7 +688,7 @@ mod tests {
             ..Default::default()
         };
         let c = likely_cheats(&r, 600);
-        assert!(c.iter().any(|s| s.contains("Lag switch")));
+        assert!(c.iter().any(|s| s.1.contains("Lag switch")));
     }
 
     #[test]
@@ -716,7 +740,7 @@ mod tests {
         };
         assert!(likely_cheats(&r, 600)
             .iter()
-            .any(|s| s.contains("Bandwidth cap")));
+            .any(|s| s.1.contains("Bandwidth cap")));
     }
 
     #[test]
@@ -738,8 +762,8 @@ mod tests {
             ..Default::default()
         };
         let c = likely_cheats(&r, 10 * 60);
-        assert!(c.iter().any(|s| s.contains("duplication")));
-        assert!(c.iter().any(|s| s.contains("reordering")));
+        assert!(c.iter().any(|s| s.1.contains("duplication")));
+        assert!(c.iter().any(|s| s.1.contains("reordering")));
     }
 
     #[test]

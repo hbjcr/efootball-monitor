@@ -187,6 +187,7 @@ pub struct DelayTracker {
     baseline: Option<i64>,
     cur_slots: i64,
     peak_slots: i64,
+    floor_slots: i64,
     period_peak: i64,
     sum_slots: i64,
     n_samples: u64,
@@ -218,6 +219,7 @@ impl DelayTracker {
             baseline: None,
             cur_slots: 0,
             peak_slots: 0,
+            floor_slots: i64::MAX,
             period_peak: 0,
             sum_slots: 0,
             n_samples: 0,
@@ -283,6 +285,15 @@ impl DelayTracker {
     }
     pub fn peak_slots(&self) -> i64 {
         self.peak_slots
+    }
+    /// The lowest input delay seen this match, in ms (the quiet floor, ~ping).
+    /// Sustained delay well above this floor is the latency-inflation signature.
+    pub fn floor_ms(&self) -> i64 {
+        if self.floor_slots == i64::MAX {
+            0
+        } else {
+            slots_to_ms(self.floor_slots)
+        }
     }
     pub fn peak_ms(&self) -> i64 {
         slots_to_ms(self.peak_slots)
@@ -358,6 +369,7 @@ impl DelayTracker {
             return;
         }
         self.peak_slots = self.peak_slots.max(self.cur_slots);
+        self.floor_slots = self.floor_slots.min(self.cur_slots);
         self.period_peak = self.period_peak.max(self.cur_slots);
         self.sum_slots += self.cur_slots;
         self.n_samples += 1;

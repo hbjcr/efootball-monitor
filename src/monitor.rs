@@ -158,6 +158,9 @@ pub struct Monitor {
     psp: PspStats,
     p2p_loss_prev: f32,
     psp_loss_prev: f32,
+    /// Named signatures already announced live this match, so each is reported
+    /// once on detection rather than repeated every recap.
+    announced: std::collections::HashSet<&'static str>,
     last_p2p: Micros,
     last_psp: Micros,
     /// Last packet time and opponent IP of the most recent P2P match, to spot a
@@ -204,6 +207,7 @@ impl Monitor {
             psp: PspStats::default(),
             p2p_loss_prev: 0.0,
             psp_loss_prev: 0.0,
+            announced: std::collections::HashSet::new(),
             last_p2p: 0,
             last_psp: 0,
             last_end_stream_ts: 0,
@@ -560,6 +564,7 @@ impl Monitor {
             self.p2p_delay.reset(p2p);
             self.p2p_delay_recap_start = 0;
             self.jitter = crate::jitter::Jitter::default();
+            self.announced.clear();
         }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
@@ -779,6 +784,9 @@ impl Monitor {
                 self.delay.cur_ms(),
             ));
             self.delay_recap_start = ts;
+            let elapsed = (ts - self.info.start) / 1_000_000;
+            let found = self.cs_signatures(elapsed);
+            self.announce_new(ts, &found);
         }
     }
 
@@ -796,6 +804,70 @@ impl Monitor {
             fmt_hm(ts),
             delta.abs(),
         )
+    }
+
+    /// Named network-manipulation signatures on the client-server leg. CS-only:
+    /// you see the Konami relay's fixed tick, not the opponent, so the readable
+    /// footprint is latency inflation — a flat ping while your input delay sits
+    /// high and ratchets up without recovering (the download-throttle signature;
+    /// see Match 7). Observational, scoped CS because in P2P input delay == ping.
+    fn cs_signatures(&self, elapsed: i64) -> Vec<crate::p2p_delay::Signature> {
+        let mut v: Vec<crate::p2p_delay::Signature> = Vec::new();
+        if !self.delay.valid() || elapsed < 60 {
+            return v;
+        }
+        let i = &self.info;
+        // "Flat ping" = low spread and little loss, so a rising input delay is not
+        // just a bad line. Without it the inflation signature can't be separated
+        // from ordinary congestion, so we don't claim it.
+        let ping_flat = i.samples > 0 && (i.max - i.min) <= (i.avg / 2).max(12) && i.max_loss < 2.0;
+        if !ping_flat {
+            return v;
+        }
+        let avg = self.delay.avg_ms();
+        let peak = self.delay.peak_ms();
+        let floor = self.delay.floor_ms();
+        let inc = self.delay.increases() as i64;
+        let dec = self.delay.decreases() as i64;
+        // Sustained (time-averaged) elevation is what separates real inflation from
+        // a transient warm-up spike; peak alone would false-positive on a kickoff
+        // sweep. Three triggers, from plainest to the sensitive ones you asked for:
+        //  1. heavy sustained delay; 2. sustained delay well above its own floor;
+        //  3. a net upward ratchet (more rises than recoveries) = faster-than-clean
+        //     upward drift, the ack-offset-drift signal.
+        let heavy = avg >= 80;
+        let above_floor = avg >= 30 && avg >= floor.max(1) * 3;
+        let ratchet = inc - dec >= 3 && peak >= 60 && avg >= 30;
+        if heavy || above_floor || ratchet {
+            let why = if heavy {
+                "sustained high"
+            } else if above_floor {
+                "sustained well above its floor"
+            } else {
+                "ratcheting up without recovering"
+            };
+            v.push((
+                "latency_inflation",
+                format!(
+                    "Latency inflation - ping flat (~{} ms avg, {}-{} ms) but input delay {why}: avg {} ms, peak {} ms, floor {} ms, {} rises vs {} recoveries. Download-throttle / latency-equalisation footprint",
+                    i.avg, i.min, i.max, avg, peak, floor, inc, dec,
+                ),
+            ));
+        }
+        v
+    }
+
+    /// Prints any signature not yet announced this match as a live `!` line, once
+    /// on detection (cadence: announce-once, then it only reappears in the summary).
+    fn announce_new(&mut self, ts: Micros, found: &[crate::p2p_delay::Signature]) {
+        for (kind, msg) in found {
+            if self.announced.insert(kind) {
+                out(format!(
+                    "  {YELLOW}!{RESET} {} signature: {msg}\n",
+                    fmt_hm(ts)
+                ));
+            }
+        }
     }
 
     /// Formats the inbound-stream jitter for the current recap period, or "" if
@@ -869,6 +941,9 @@ impl Monitor {
             ));
         }
         self.p2p_delay_recap_start = ts;
+        let elapsed = (ts - self.info.start) / 1_000_000;
+        let found = crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed);
+        self.announce_new(ts, &found);
     }
 
     fn draw_status(&self) {
@@ -952,24 +1027,33 @@ impl Monitor {
                 fmt_duration(elapsed),
                 i.max_loss
             ));
-            if i.p2p {
-                let report = self.p2p_delay.report();
-                let cheats = crate::p2p_delay::likely_cheats(&report, elapsed);
-                if cheats.is_empty() {
-                    out(format!(
-                        "  {DIM}No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.){RESET}\n"
-                    ));
+            // Named signatures for both modes: P2P reads the opponent's own stream;
+            // C-S reads only the relay, so its one readable footprint is latency
+            // inflation. Observational - the player draws the conclusion.
+            let cheats = if i.p2p {
+                crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed)
+            } else {
+                self.cs_signatures(elapsed)
+            };
+            if cheats.is_empty() {
+                let clean = if i.p2p {
+                    "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
                 } else {
-                    out(format!(
-                        "  {BOLD}Likely manipulation - the opponent's most probable methods:{RESET}\n"
-                    ));
-                    for c in &cheats {
-                        out(format!("    {YELLOW}\u{2022}{RESET} {c}\n"));
-                    }
-                    out(format!(
-                        "  {DIM}A clean connection does not produce this pattern.{RESET}\n"
-                    ));
+                    "No clear latency inflation this match. (In client-server you see only the relay, not the opponent, so a light download-throttle can leave no readable trace; receive-side/engine cheats leave none either.)"
+                };
+                out(format!("  {DIM}{clean}{RESET}\n"));
+            } else {
+                out(format!(
+                    "  {BOLD}Network signatures observed this match (you draw the conclusion):{RESET}\n"
+                ));
+                for (_kind, c) in &cheats {
+                    out(format!("    {YELLOW}\u{2022}{RESET} {c}\n"));
                 }
+                out(format!(
+                    "  {DIM}A clean connection does not produce this pattern.{RESET}\n"
+                ));
+            }
+            if i.p2p {
                 // The stream stopping within ~2 s of a disruption looks like the
                 // connection was pulled mid-play rather than a natural full-time end.
                 // Only noted alongside detected manipulation, to avoid false alarms.
