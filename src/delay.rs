@@ -189,6 +189,7 @@ pub struct DelayTracker {
     peak_slots: i64,
     floor_slots: i64,
     period_peak: i64,
+    period_floor: i64,
     sum_slots: i64,
     n_samples: u64,
     exc: Excursion,
@@ -221,6 +222,7 @@ impl DelayTracker {
             peak_slots: 0,
             floor_slots: i64::MAX,
             period_peak: 0,
+            period_floor: i64::MAX,
             sum_slots: 0,
             n_samples: 0,
             exc: Excursion::new(),
@@ -371,16 +373,25 @@ impl DelayTracker {
         self.peak_slots = self.peak_slots.max(self.cur_slots);
         self.floor_slots = self.floor_slots.min(self.cur_slots);
         self.period_peak = self.period_peak.max(self.cur_slots);
+        self.period_floor = self.period_floor.min(self.cur_slots);
         self.sum_slots += self.cur_slots;
         self.n_samples += 1;
     }
 
-    /// Worst delay in the current recap period (ms), then resets for the next
-    /// period. Surfaces brief spikes that the sustained-change events filter out.
-    pub fn take_period_peak_ms(&mut self) -> i64 {
-        let p = self.period_peak;
+    /// The (floor, peak) delay in ms over the current recap period, then resets
+    /// both for the next period. The floor is the quiet baseline this minute (a
+    /// floor that creeps up off ping is the latency-inflation tell); the peak is
+    /// the worst, surfacing brief spikes the sustained-change events filter out.
+    pub fn take_period_range_ms(&mut self) -> (i64, i64) {
+        let floor = if self.period_floor == i64::MAX {
+            0
+        } else {
+            slots_to_ms(self.period_floor)
+        };
+        let peak = slots_to_ms(self.period_peak);
         self.period_peak = self.cur_slots;
-        slots_to_ms(p)
+        self.period_floor = self.cur_slots;
+        (floor, peak)
     }
 
     fn rebase(&mut self) {

@@ -1,6 +1,6 @@
 [package]
 name = "efootball-monitor"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 edition = "2021"
 rust-version = "1.84"
 resolver = "3"

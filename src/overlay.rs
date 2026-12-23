@@ -153,7 +153,7 @@ pub fn lines(s: &Status) -> [String; 4] {
                 Some(ms) => format!("{ms} ms"),
                 None => "-- ms".to_string(),
             };
-            let mut stats = format!("{lat}   {loss:.1}% loss   delay {d}");
+            let mut stats = format!("{lat}   {loss:.1}% loss   input delay {d}");
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
@@ -229,15 +229,17 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WIDTH: i32 = 496;
-    const HEIGHT: i32 = 250;
+    const HEIGHT: i32 = 262;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
     const FADE_MS: u128 = 2600;
     /// Send-rate chart geometry and history length (one sample per second).
-    const CHART_TOP: i32 = 132;
-    const CHART_BOT: i32 = 200;
-    const CHART_L: i32 = 18;
-    const CHART_R: i32 = WIDTH - 14;
+    /// CHART_L leaves a left gutter for the speed (KB/s) axis labels; the row
+    /// below CHART_BOT holds the time axis labels.
+    const CHART_TOP: i32 = 128;
+    const CHART_BOT: i32 = 196;
+    const CHART_L: i32 = 44;
+    const CHART_R: i32 = WIDTH - 16;
     const CHART_MAX: usize = 240; // ~4 min of 1 Hz samples
     const DOWN_RGB: u32 = 0x60a5fa; // blue, matches the download arrow
     const UP_RGB: u32 = 0x34d399; // green, matches the upload arrow
@@ -473,6 +475,25 @@ mod win {
 
     /// Draw the send-rate sparkline: download (blue) and upload (green) KB/s over
     /// the recent history, auto-scaled, with the peak value and a small legend.
+    /// A "nice" axis ceiling and tick step for a data max, aiming for ~5 ticks
+    /// with round (1/2/5 × 10^n) steps so the grid labels read cleanly.
+    fn nice_axis(max: f32) -> (f32, f32) {
+        let m = max.max(1.0);
+        let raw = m / 5.0;
+        let pow = 10f32.powf(raw.log10().floor());
+        let n = raw / pow;
+        let step = if n <= 1.0 {
+            1.0
+        } else if n <= 2.0 {
+            2.0
+        } else if n <= 5.0 {
+            5.0
+        } else {
+            10.0
+        } * pow;
+        ((m / step).ceil() * step, step)
+    }
+
     unsafe fn draw_chart(hdc: HDC) {
         let hist = HIST.lock().unwrap();
         let panel = RECT {
@@ -485,31 +506,31 @@ mod win {
         FillRect(hdc, &panel, pbg);
         DeleteObject(pbg as _);
 
-        let maxv = hist.iter().map(|&(a, b)| a.max(b)).fold(2.0f32, f32::max);
         let (cur_d, cur_u) = hist.last().copied().unwrap_or((0.0, 0.0));
         let w = (CHART_R - CHART_L) as f32;
         let h = (CHART_BOT - CHART_TOP) as f32;
 
-        // Legend only: colored arrows + live values (no title, no swatches).
-        // Blue down-arrow keys the filled band; green up-arrow keys the line.
-        let tiny = font(12, FW_NORMAL as i32);
+        // Legend: colored arrows + live values, with the unit. Blue down-arrow
+        // keys the filled band; green up-arrow keys the line.
+        let leg = font(14, FW_SEMIBOLD as i32);
         text(
             hdc,
-            CHART_R - 128,
-            CHART_TOP - 16,
+            CHART_R - 150,
+            CHART_TOP - 18,
             &format!("\u{2193}{cur_d:.2}"),
-            tiny,
+            leg,
             DOWN_RGB,
         );
         text(
             hdc,
-            CHART_R - 60,
-            CHART_TOP - 16,
+            CHART_R - 94,
+            CHART_TOP - 18,
             &format!("\u{2191}{cur_u:.2}"),
-            tiny,
+            leg,
             UP_RGB,
         );
-        DeleteObject(tiny as _);
+        text(hdc, CHART_R - 36, CHART_TOP - 18, "KB/s", leg, 0x9ca3af);
+        DeleteObject(leg as _);
 
         if hist.len() < 2 {
             let f = font(13, FW_NORMAL as i32);
@@ -518,9 +539,13 @@ mod win {
             return;
         }
         let n = hist.len();
+
+        // Speed axis (y): nice scale so data aligns to labeled gridlines.
+        let dmax = hist.iter().map(|&(a, b)| a.max(b)).fold(0.0f32, f32::max);
+        let (ymax, ystep) = nice_axis(dmax);
         let point = |i: usize, v: f32| POINT {
             x: CHART_L + (i as f32 / (n - 1) as f32 * w) as i32,
-            y: CHART_BOT - ((v / maxv).clamp(0.0, 1.0) * h) as i32,
+            y: CHART_BOT - ((v / ymax).clamp(0.0, 1.0) * h) as i32,
         };
 
         // Download = filled band; its top edge is the download level. No separate
@@ -546,16 +571,57 @@ mod win {
         SelectObject(hdc, ob);
         DeleteObject(fill as _);
 
-        // Gridlines on top of the fill (drawn after it) so they stay visible.
+        // Grid + axis labels, drawn over the fill so they stay visible.
+        let axfont = font(11, FW_NORMAL as i32);
         let grid = CreatePen(PS_SOLID as _, 1, colorref(GRID_RGB));
         let og = SelectObject(hdc, grid as _);
-        for frac in [0.0f32, 0.5, 1.0] {
-            let y = CHART_BOT - (frac * h) as i32;
+        // Horizontal gridlines + speed (KB/s) labels in the left gutter.
+        let mut v = 0.0f32;
+        while v <= ymax + 0.001 {
+            let y = CHART_BOT - ((v / ymax) * h) as i32;
             MoveToEx(hdc, CHART_L, y, std::ptr::null_mut());
             LineTo(hdc, CHART_R, y);
+            let lbl = if ystep < 1.0 {
+                format!("{v:.1}")
+            } else {
+                format!("{v:.0}")
+            };
+            text(
+                hdc,
+                CHART_L - 7 - lbl.len() as i32 * 6,
+                y - 7,
+                &lbl,
+                axfont,
+                0x6b7280,
+            );
+            v += ystep;
+        }
+        // Vertical gridlines + time labels, every 60 s back from "now" (right).
+        let mut age = 0i64;
+        while (age as usize) < n {
+            let idx = (n - 1) as i64 - age;
+            let x = CHART_L + (idx as f32 / (n - 1) as f32 * w) as i32;
+            MoveToEx(hdc, x, CHART_TOP, std::ptr::null_mut());
+            LineTo(hdc, x, CHART_BOT);
+            let lbl = if age == 0 {
+                "now".to_string()
+            } else {
+                format!("-{}m", age / 60)
+            };
+            let lw = lbl.len() as i32 * 6;
+            text(
+                hdc,
+                (x - lw / 2).max(CHART_L),
+                CHART_BOT + 3,
+                &lbl,
+                axfont,
+                0x6b7280,
+            );
+            age += 60;
         }
         SelectObject(hdc, og);
         DeleteObject(grid as _);
+        DeleteObject(axfont as _);
 
         // Upload = bright green line on top of the band and grid.
         let pts: Vec<POINT> = hist
@@ -678,7 +744,7 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "182 ms   2.5% loss   delay -- ms".to_string()
+                "182 ms   2.5% loss   input delay -- ms".to_string()
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -701,7 +767,10 @@ mod tests {
             kbps_out: 0.0,
             opp_pkt_b: 0,
         };
-        assert_eq!(lines(&s)[3], "42 ms   0.0% loss   delay 519 ms".to_string());
+        assert_eq!(
+            lines(&s)[3],
+            "42 ms   0.0% loss   input delay 519 ms".to_string()
+        );
     }
 
     #[test]
@@ -724,7 +793,7 @@ mod tests {
         assert_eq!(l[0], "PEER-TO-PEER");
         assert_eq!(l[1], "Opponent: USA-Texas-Dallas");
         assert_eq!(l[2], "135.135.200.206:32997");
-        assert_eq!(l[3], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
+        assert_eq!(l[3], "60 ms   0.0% loss   input delay 92 ms   lag 16.2s");
     }
 
     #[test]
@@ -751,7 +820,7 @@ mod tests {
             !stats.contains("KB/s"),
             "throughput must not be on the stats line: {stats}"
         );
-        assert_eq!(stats, "24 ms   0.0% loss   delay 24 ms   opp 104B");
+        assert_eq!(stats, "24 ms   0.0% loss   input delay 24 ms   opp 104B");
     }
 
     #[test]
