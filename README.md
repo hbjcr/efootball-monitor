@@ -12,14 +12,17 @@ Runs on **Windows, macOS and Linux**. Free and open source.
 
 eFootball shows you five bars, and then your passes arrive half a second late. This tool watches the game's network
 traffic so you can see what is actually going on: which server you got (or which opponent, in peer-to-peer), the
-latency, and the packet loss, for the whole match.
+latency, the packet loss, your input delay, and — when something is manipulating the connection — the network
+signature it leaves behind, for the whole match.
 
-Best part: you see all that **before you accept the match**. Too far, too laggy? Decline it and pick your next one.
+Best part: the server location and latency show up **before you accept the match**. Too far, too laggy? Decline it
+and pick your next one.
 
 ## Why
 
 The bars only give you a rough idea, once, when the match is found. They don't say where the server is, whether
-you're in peer-to-peer, or what happens after kick-off. Here's what you get with the monitor instead:
+you're in peer-to-peer, or what happens after kick-off — and they certainly don't tell you when your input delay is
+being inflated while your ping stays flat. Here's what you get with the monitor instead:
 
 | | In-game bars | efootball-monitor |
 |---|---|---|
@@ -28,6 +31,8 @@ you're in peer-to-peer, or what happens after kick-off. Here's what you get with
 | Know before accepting a match | no | location + latency on the accept screen |
 | Latency in ms | no | at match start, then every second |
 | Packet loss | no | yes, with a warning when it jumps |
+| Input delay (what you actually feel) | no | per-minute floor/peak, both modes |
+| Network-manipulation signatures | no | named, live and in the summary |
 | During the match | no | yes, until the end |
 | History | no | `matchlogs.csv` |
 
@@ -37,16 +42,20 @@ When the game finds an opponent, you get a few seconds to accept or decline. The
 shows where the match goes and the latency. Server in Tokyo at 180 ms while you're in Paris? Decline in the game and
 search again.
 
-With `--overlay` (Windows), a small window stays on top of the game with just what you need:
+On Windows a small always-on-top overlay window is shown by default, with just what you need:
 
 ```text
-CLIENT-SERVER  ·  Google Cloud asia-northeast1
-Server: Tokyo, Japan
-182 ms    0.0% loss
+CLIENT-SERVER  ·  Google Cloud us-west2
+Server: Los Angeles, USA
+34.94.144.233:5735
+ping 14 ms   0.0% loss   input delay 0 ms
 ```
 
+Once the match is under way the overlay also draws a live send-rate chart (see [The overlay](#the-overlay) below).
+
 **The overlay needs eFootball in borderless windowed mode** (or windowed). In fullscreen, Windows draws the game
-over every other window, so the overlay stays hidden behind it. The beep works in every mode.
+over every other window, so the overlay stays hidden behind it. The beep works in every mode. Hide the overlay with
+`--no-overlay`.
 
 The tool never accepts or declines anything itself, you decide in the game.
 
@@ -58,61 +67,113 @@ The tool never accepts or declines anything itself, you decide in the game.
 - Measures the server's response time at match start from the game's own handshake, then the latency every second
   as a small live graph, with a GOOD / OK / FAR hint to help you accept or decline.
 - Computes packet loss (server/opponent to you) and prints a line when it moves by more than 4 points.
-- **Experimental:** estimates your *input delay*, one line per minute, in both match types. In a client-server match
-  it is delay that builds up on your side when the engine waits at its periodic sync points (in sequence "slots" and
-  ms), which a clean ping does not show. In a peer-to-peer match there is no relay, so it measures the one-way delay
-  directly from the game's probe/reply packets and flags a one-sided inbound drop with flat round-trip (the lag-switch
-  signature). See "Reading the output" for the caveats.
+- Estimates your **input delay** — the lag the netcode adds on top of ping, which is what actually makes the game feel
+  heavy — once a minute as a floor/peak range, in both match types. A flat ping with a climbing input delay is the
+  tell a plain ping can't show.
+- **Flags network-manipulation signatures** (latency inflation, hold-and-release stream throttling, frame starvation,
+  injected latency spikes, send-rate caps) live and in the end-of-match summary — as named, evidence-bearing
+  observations, not verdicts. See [Catching manipulation](#catching-manipulation).
+- Reports **engine sync windows** (the stream pausing then catching up) as they happen, with a per-match tally.
+- Tracks the **send rate** (KB/s) of the stream you send and the stream you receive, per minute and as a live chart
+  in the overlay.
 - Beeps when a match is found, so you can leave the window minimized.
 - Decodes the speed test the game runs before matchmaking: latency and loss to each Konami server it pings
   (`speed` command).
-- Logs every match to `matchlogs.csv` (duration, server, latency, worst loss). After a few evenings you can see which
-  servers and times work for you.
-- Small always-on-top window with the current match (`--overlay`, Windows), or a text file for an OBS overlay.
+- Logs every match to `matchlogs.csv` (duration, server, latency, worst loss, input-delay peak). After a few evenings
+  you can see which servers and times work for you.
+- Small always-on-top window with the current match and a send-rate chart (Windows, on by default), or a text file
+  for an OBS overlay.
 - Can record a session to `.pcap`, replay it later, and anonymize it before sharing.
 
 It only reads a copy of the traffic, like Wireshark does. It doesn't block, delay or change any packet, and doesn't
-touch the game's files or memory.
+touch the game's files or memory. It is a passive observer: it can show you the footprint a manipulation leaves, but
+it never sends, injects or alters anything.
+
+## Catching manipulation
+
+The monitor doesn't just measure the connection, it watches for the specific footprints that network manipulation
+leaves on the wire. When it sees one it prints a named signature the moment it fires and again in the summary, with
+the numbers behind it — and nothing more. **It never calls a match "a cheat".** You see the evidence and draw your
+own conclusion; that is deliberate, so the report stays credible.
+
+Signatures it recognises:
+
+- **Latency inflation** (client-server) — the ping stays flat and low while your input delay ratchets up and holds.
+  This is the download-throttle / latency-equalisation footprint: in client-server you only see the relay, so a
+  throttle on the opponent's own download leaves no direct trace, but the delay it pushes onto your side does.
+- **Stream throttling (hold-and-release)** — the inbound stream repeatedly pauses for ~100 ms+ then bursts to catch
+  up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated lag.
+- **Frame starvation** — your client reports, many times, that it is not receiving the opponent's frames (they
+  withhold their outbound stream).
+- **Injected latency spikes** — input delay jumps far above the match baseline.
+- **Send-rate cap** — the stream you receive sits sustained well below the stream you send.
+
+What is visible depends on the mode, and the tool says so:
+
+- **Peer-to-peer:** you have a direct link to the opponent, so you see their actual packets. Hold-and-release,
+  frame starvation and send-rate manipulation on their side are directly observable.
+- **Client-server:** you only see the Konami relay, never the opponent. A light download-throttle can leave no
+  readable trace at all; the one footprint it does leave is the latency inflation on your own leg. Receive-side and
+  engine cheats leave no network signature in either mode — the summary states this plainly rather than implying a
+  clean stream means a clean match.
 
 ## Windows, macOS, Linux
 
-Not just Windows: the same tool runs natively on all three, with the same features (only the overlay window is
-Windows-only). Use whatever machine you have.
+The same tool runs natively on all three, with the same features (only the overlay window is Windows-only).
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Playing on PC | ✓ | (eFootball is Windows only) | ✓ with Proton / Steam Deck |
 | Playing on PlayStation / Xbox | ✓ | ✓ | ✓ |
-| Overlay window (`--overlay`) | ✓ | | |
+| Overlay window | ✓ | | |
+| Prebuilt binary in Releases | ✓ | build from source | ✓ |
+
+Prebuilt downloads are provided for **Windows and Linux**. macOS is fully supported but not prebuilt — [build it from
+source](#building) (it's one `cargo build`).
 
 Console players: run it on any computer connected to a router or switch that can mirror the console's port (see
 [Requirements](#requirements)).
 
-macOS and Linux builds are new: if you try them, feedback is welcome in the issues.
+## The overlay
+
+On Windows the overlay window is shown by default (hide it with `--no-overlay`; drag it to move it, right-click to
+hide it until the next match). It shows, top to bottom:
+
+- the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
+- the server or opponent location;
+- the IP and port (hidden with `--no-show-ip`);
+- a stats line: `ping N ms`, packet loss, `input delay N ms`, and `lag X.Xs` when accumulated lag is being tracked;
+- once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
+  samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
+  a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
+  pop up briefly as they happen.
+
+The chart history resets at the start of each match.
 
 ## Example
 
 ```text
-── Match 3 - 21:04:12 ──────────────────────────────────────
+── Match 2 - 01:05:15 ──────────────────────────────────────
   Client-server (you and your opponent both play through this server)
-  Server:   Tokyo, Japan (Google Cloud asia-northeast1)
-  Ping:     182 ms   FAR - consider declining
-
-── Match 4 - 21:05:40 ──────────────────────────────────────
-  Client-server (you and your opponent both play through this server)
-  Server:   Paris, France (AWS eu-west-3)
-  Ping:     38 ms   GOOD
-  21:05  ping avg 41 ms (38-52), loss 0.0%
-  21:06  ping avg 44 ms (38-97), loss 0.0%
-  ! 21:07:12 ping spike 212 ms
-  ! 21:07:55 packet loss 12.5% (was 0.0%)
-  21:07  ping avg 52 ms (39-212), loss 12.5%
+  Server:   Los Angeles, USA (Google Cloud us-west2)  34.102.84.244:5735
+  Ping:     33 ms   GOOD
+  ! 01:06 input delay change: +296 ms → now 296 ms
+  01:07  input delay — floor 167 ms · peak 296 ms  ·  jitter ±1.3 ms  ·  you 6.98 KB/s (floor 5.95), srv 6.58 KB/s (floor 5.29)
+  ! 01:08 signature: Latency inflation - ping flat (~14 ms avg) but input delay sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Download-throttle / latency-equalisation footprint
+  ! 01:15 sync window - engine resync (stream paused ~72 ms, then caught up)
+  01:20  input delay — floor 704 ms · peak 722 ms  ·  jitter ±1.0 ms  ·  you 8.33 KB/s (floor 5.95), srv 7.92 KB/s (floor 5.29)
   ...
-  ping ▁▁▂▁▁▁▃▁▁▂▁▁▁▅▁▁▁▂▁▁ 41 ms  min 38 avg 42 max 97  loss 0.0%  09:28
-  Match over - 9 min 28 s - ping avg 41 ms (min 38, max 97) - worst loss 12.5%
+  ping ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ 14 ms  min 13 avg 14 max 15  loss 0.0%  input delay 667 ms  25:24
+  Match over - 25 min 25 s - ping avg 14 ms (min 13, max 33) - worst loss 0.8% - input delay — avg 388 ms · peak 741 ms · 15 rises · 9 recoveries (match)
+  Send rate - you 8.41 KB/s avg (floor 5.95), server 7.99 KB/s avg (floor 5.29)
+  Sync windows (engine resync): 3
+  Network signatures observed this match (you draw the conclusion):
+    • Latency inflation - ping flat but input delay sustained high (avg 388 ms, peak 741 ms)
+  A clean connection does not produce this pattern.
 ```
 
-(Made-up values. In the terminal, ping values and bars are colored: green, yellow, orange, red.)
+(Illustrative values. In the terminal, ping values and bars are colored: green, yellow, orange, red.)
 
 ## Quick start (Windows)
 
@@ -120,9 +181,8 @@ macOS and Linux builds are new: if you try them, feedback is welcome in the issu
 2. Get `efootball-monitor-windows-x64.zip` from [Releases](../../releases) and extract it.
 3. Run `efootball-monitor.exe`, pick your network card, start eFootball.
 
-For the on-top window, start it with `efootball-monitor.exe --overlay` (or add `--overlay` at the end of a
-shortcut's target). The game has to be in windowed or borderless mode: Windows doesn't draw anything over exclusive
-fullscreen.
+The on-top overlay window is shown automatically; start with `--no-overlay` if you don't want it. The game has to be
+in windowed or borderless mode: Windows doesn't draw anything over exclusive fullscreen.
 
 To see where peer-to-peer opponents are, add the free IP2Location files (see [Installation](#installation)).
 
@@ -146,7 +206,8 @@ traffic on that adapter, so will this.
 ## Installation
 
 1. Windows only: install [Npcap](https://npcap.com/#download).
-2. Download the archive for your system from [Releases](../../releases) and extract it somewhere.
+2. Download the archive for your system from [Releases](../../releases) and extract it somewhere. (Windows and Linux
+   are prebuilt; on macOS, [build from source](#building).)
 3. Optional: the free IP2Location LITE DB3 database, to locate peer-to-peer opponents.
    - Make a free account on <https://lite.ip2location.com>.
    - Download DB3 LITE BIN for IPv4 (`IP2LOCATION-LITE-DB3.BIN`), and the IPv6 one if you want
@@ -180,12 +241,15 @@ Options:
 | `--geo-dir <DIR>` | program folder | where the IP2Location `.BIN` files are |
 | `--match-log <FILE>` | `matchlogs.csv` | match history |
 | `--speed-servers <FILE>` | `speedtest.txt` | speed test servers (updated automatically) |
-| `--overlay` | off | small always-on-top window with the current match (Windows). Drag it to move it, right-click to hide it until the next match |
+| `--no-overlay` | overlay shown | hide the always-on-top window (Windows) |
 | `--overlay-file <FILE>` | off | write the live status to a text file (OBS text source etc.) |
 | `--record <FILE>` | off | also save the game traffic to a `.pcap` |
 | `--max-ping <MS>` | `120` | matches at or above this ping are flagged `FAR` |
-| `--show-ip` | off | show IP addresses and ports (hidden by default) |
+| `--no-show-ip` | IPs shown | hide IP addresses and ports (e.g. when streaming) |
+| `--no-sound` | beeps on | don't beep when the input delay increases |
 | `--ascii` | off | plain characters, if the ping graph shows up as boxes in an old console |
+
+The overlay window (Windows) is on by default: drag it to move it, right-click to hide it until the next match.
 
 ## Reading the output
 
@@ -203,12 +267,11 @@ The ping comes with a hint:
 - `FAR - consider declining`: at or above the limit
 
 **During the match**, one line is updated every second: a small graph of the last 30 seconds (one bar per second,
-taller = slower), the current ping, the exact min / average / max over those 30 seconds, the packet loss and the
-match time. Colors: green under 50 ms, yellow under 100 ms, orange under 200 ms, red above or no answer.
+taller = slower), the current ping, the min / average / max over those 30 seconds, the packet loss, the current input
+delay and the match time. Colors: green under 50 ms, yellow under 100 ms, orange under 200 ms, red above or no answer.
 
-Above it, a line stays in the history every minute with the exact figures of that minute
-(`21:06  ping avg 44 ms (38-97), loss 0.0%`), so you can scroll back through the whole match. Each time the ping
-goes over `--max-ping`, `! ping spike 212 ms` is printed with the time.
+Above it, a line stays in the history every minute with that minute's figures, so you can scroll back through the
+whole match. Each time the ping goes over `--max-ping`, `! ping spike 212 ms` is printed with the time.
 
 In client-server, the live ping comes from our own probes to the server (TCP connect, or ping for servers on port
 5735), so it can differ a bit from the game's own measurement in the header. In peer-to-peer, it comes from the
@@ -217,37 +280,51 @@ keep-alive messages the game exchanges with the opponent.
 **`! packet loss x% (was y%)`** shows up when loss changes by more than 4 points. The game sends data in groups of 256
 messages, so loss is counted per group, in the server/opponent → you direction.
 
-**`input delay +N slots (M ms)`** (client-server, experimental) shows once a minute, e.g.
-`12:41  input delay +28 slots (519 ms), peak +34 (630 ms)`. The game sends ~54 packets/s each way; one "slot" is one
-of those packets, i.e. `1000/54 ≈ 18.5` ms. The figure is how far behind the server is in acknowledging your uploads
-compared with the match's least-delayed moment — the input delay that accumulates on the player who is on time while
-the engine waits at its ~120 s sync points for a late participant. `peak` is the worst moment in that minute (a sync
-pause shows up as a short spike). It is reported only when the decoded sequence advances at the expected rate;
-otherwise it is hidden.
+### Input delay
 
-**`input delay M ms` + `opp stream`** (peer-to-peer, experimental) is the counterpart for P2P matches, e.g.
-`12:41  input delay 96 ms (peak 180) · opp stream: loss 1.2%, 0 holds, 0 dup`. There is no relay and no sync-point
-accumulation in P2P, so this is the one-way input delay measured directly from the game's own probe/reply packets —
-the round-trip time net of the delay your opponent reports holding — not a slot count. The `opp stream` figures are
-the health of the packets coming *from your opponent to you*: packet loss, stalls (`holds`), duplicates and starvation
-signals. If loss is one-sided while the round-trip stays flat, you also get a `one-sided loss … round-trip flat
-(possible lag switch)` alert: real congestion delays packets, so a clean round-trip during a loss burst points to a
-deliberate inbound drop rather than a bad path.
+Input delay is the lag the netcode adds on top of ping — how far behind your inputs are actually being applied. A
+healthy connection has low ping *and* low input delay; a flat ping with a climbing input delay is what a plain ping
+can't show, and it's what makes the game feel heavy.
 
-Caveats: both figures are *estimates* from reverse-engineered, undocumented header counters. For the client-server
-metric the ranking (when and how much it grows) is reliable while the absolute milliseconds depend on the chosen zero
-and are approximate; the P2P metric reads the delay more directly but has not yet been validated against a recorded
-real P2P capture. The fields are not published by Konami and may break with any game update, in which case the line
-simply stops appearing.
+- **Per-minute recap:** `input delay — floor F ms · peak P ms`. The **floor** is the quiet baseline that minute (a
+  floor that creeps up off ping is the inflation tell); the **peak** is the worst moment. In client-server the delay
+  is the server's ack-offset (how far behind it is acknowledging your uploads), which can run far above ping; in
+  peer-to-peer it's derived from the direct round-trip to the opponent, so it sits closer to ping.
+- **Live changes:** `! HH:MM input delay change: +N ms → now C ms` when the delay makes a sustained step up (`+`) or
+  recovers (`−`). The number is the size of the change; `now C ms` is where it ended up.
+- **Summary:** `input delay — avg A ms · peak P ms · N rises · M recoveries (match)`.
 
-**End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a one-line summary. A
-match that ends within 60 s was most likely declined or cancelled. In client-server it can also mean the game switched
-to TCP, which the tool can't see.
+Input delay is quantised to the engine's ~18.5 ms packet interval, so values move in ~18–19 ms steps. It is an
+estimate from reverse-engineered, undocumented header counters: the ranking (when and how much it grows) is reliable,
+while the absolute milliseconds depend on the chosen baseline and are approximate. The fields are not published by
+Konami and may break with a game update, in which case the line simply stops appearing.
+
+### Signatures and sync windows
+
+When a manipulation footprint is detected, a named signature is printed the moment it fires
+(`! HH:MM signature: …`) and collected in the summary under *Network signatures observed this match (you draw the
+conclusion)*. See [Catching manipulation](#catching-manipulation) for the list and what each mode can and can't see.
+These are observations with their supporting numbers, not verdicts.
+
+Engine **sync windows** — the stream pausing (a >70 ms hold) then catching up in a burst — are printed as
+`! HH:MM sync window - engine resync (stream paused ~N ms, then caught up)` and tallied in the summary
+(`Sync windows (engine resync): N`). A cluster of back-to-back holds counts once.
+
+### Send rate
+
+The **send rate** of the stream you send and the stream you receive is shown per minute
+(`you X KB/s (floor Y), srv/opp Z KB/s (floor W)`) and in the summary. The floor is the lowest non-stall second, so a
+sustained cap on either side's send rate is readable directly. In peer-to-peer the inbound stream is the opponent's
+own upload; in client-server it's the Konami relay's downstream, not the opponent.
+
+**End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a summary with the ping,
+loss, input delay, send rate, sync-window count and any signatures. A match that ends within 60 s was most likely
+declined or cancelled. In client-server it can also mean the game switched to TCP, which the tool can't see.
 
 **Speed test**: before matchmaking the game pings a bunch of Konami servers. A few seconds after that, a table shows
 the 10 servers with the best average ping (at most once every 2 minutes). `speed` gives the full table.
 
-IP addresses are hidden by default (handy when streaming). Use `--show-ip` to see them.
+IP addresses and ports are shown by default; use `--no-show-ip` to hide them (handy when streaming).
 
 ### matchlogs.csv
 
@@ -255,8 +332,8 @@ One line per match longer than 90 s:
 
 `MatchTime, IP, Port, Region, MatchMode, Provider, MatchDuration, InitialDelay(ms), MinDelay(ms), AvgDelay(ms), MaxDelay(ms), MaxLossRate, MaxInputDelay(slots), MaxInputDelay(ms)`
 
-The two `MaxInputDelay` columns are the experimental input-delay peak (see "Reading the output"); they are blank for
-peer-to-peer matches and when the metric could not be decoded.
+The two `MaxInputDelay` columns are the input-delay peak, in engine "slots" (one ~18.5 ms packet interval) and in ms;
+they are blank when the metric could not be decoded.
 
 ## Recording and sharing a session
 
@@ -269,7 +346,8 @@ efootball-monitor anonymize session.pcap session-anon.pcap  # clean it up before
 ```
 
 Wireshark captures (`.pcap`, `.pcapng`) work too. `replay` doesn't need Npcap, doesn't contact any server (latency
-probes are skipped) and doesn't touch `matchlogs.csv` or `speedtest.txt`.
+probes are skipped) and doesn't touch `matchlogs.csv` or `speedtest.txt`. `replay --summary` prints only the final
+summary (the stable format used by the regression tests).
 
 Captures are really useful: game updates can change the network messages, and real traffic is the only way to check
 the detection still works. Run `anonymize` first. It replaces your IP, other players' IPs and MAC addresses, and drops
@@ -294,6 +372,12 @@ match, or port mirroring not set up (consoles).
 
 **Locations show `unknown`**: put the IP2Location `.BIN` files next to the program, or use `--geo-dir`.
 
+**Overlay not visible**: the game must be in windowed or borderless mode, not exclusive fullscreen. The overlay is
+Windows-only and on by default.
+
+**Input delay or a signature line stopped appearing**: a game update may have changed the undocumented counters.
+Record with `--record`, anonymize, and open an issue with the capture.
+
 **Wrong mode, missed match, weird numbers**: record with `--record`, anonymize, open an issue.
 
 ## Building
@@ -306,7 +390,7 @@ cargo test               # unit tests + replays every capture in fixtures/
 ```
 
 On Linux install `libpcap-dev` first. On Windows, get the [Npcap SDK](https://npcap.com/#download) and
-`set LIBPCAP_LIBDIR=C:\path\to\npcap-sdk\Lib\x64`.
+`set LIBPCAP_LIBDIR=C:\path\to\npcap-sdk\Lib\x64`. On macOS, `cargo build --release` is all you need.
 
 How matches are detected: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 Refreshing the cloud IP lists: `python3 tools/update_cloud_ranges.py`.
