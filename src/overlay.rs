@@ -494,6 +494,19 @@ mod win {
         ((m / step).ceil() * step, step)
     }
 
+    // Small filled color chip for the legend.
+    unsafe fn swatch(hdc: HDC, x: i32, y: i32, col: u32) {
+        let r = RECT {
+            left: x,
+            top: y,
+            right: x + 11,
+            bottom: y + 9,
+        };
+        let b = CreateSolidBrush(colorref(col));
+        FillRect(hdc, &r, b);
+        DeleteObject(b as _);
+    }
+
     unsafe fn draw_chart(hdc: HDC) {
         let hist = HIST.lock().unwrap();
         let panel = RECT {
@@ -513,23 +526,25 @@ mod win {
         // Legend: colored arrows + live values, with the unit. Blue down-arrow
         // keys the filled band; green up-arrow keys the line.
         let leg = font(14, FW_SEMIBOLD as i32);
+        swatch(hdc, CHART_R - 168, CHART_TOP - 15, DOWN_RGB);
         text(
             hdc,
-            CHART_R - 150,
+            CHART_R - 153,
             CHART_TOP - 18,
             &format!("\u{2193}{cur_d:.2}"),
             leg,
             DOWN_RGB,
         );
+        swatch(hdc, CHART_R - 104, CHART_TOP - 15, UP_RGB);
         text(
             hdc,
-            CHART_R - 94,
+            CHART_R - 89,
             CHART_TOP - 18,
             &format!("\u{2191}{cur_u:.2}"),
             leg,
             UP_RGB,
         );
-        text(hdc, CHART_R - 36, CHART_TOP - 18, "KB/s", leg, 0x9ca3af);
+        text(hdc, CHART_R - 34, CHART_TOP - 18, "KB/s", leg, 0x9ca3af);
         DeleteObject(leg as _);
 
         if hist.len() < 2 {
