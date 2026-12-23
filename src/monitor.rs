@@ -163,6 +163,8 @@ pub struct Monitor {
     announced: std::collections::HashSet<&'static str>,
     /// Byte-rate of both directions of the game stream (your send and theirs).
     throughput: crate::throughput::Throughput,
+    /// Count of engine sync/resync windows seen this match (both modes).
+    sync_events: u32,
     last_p2p: Micros,
     last_psp: Micros,
     /// Last packet time and opponent IP of the most recent P2P match, to spot a
@@ -211,6 +213,7 @@ impl Monitor {
             psp_loss_prev: 0.0,
             announced: std::collections::HashSet::new(),
             throughput: crate::throughput::Throughput::new(),
+            sync_events: 0,
             last_p2p: 0,
             last_psp: 0,
             last_end_stream_ts: 0,
@@ -603,6 +606,7 @@ impl Monitor {
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();
+            self.sync_events = 0;
         }
         let i = &self.info;
         if !i.ip.is_empty() && i.ip != ip && i.print_count > 0 {
@@ -801,7 +805,9 @@ impl Monitor {
     /// also works in replay (where there is no active latency probe).
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
         self.delay.on_download(d);
-        self.jitter.on_in(ts);
+        if let Some(pause_ms) = self.jitter.on_in(ts) {
+            self.note_sync(ts, pause_ms);
+        }
         if !self.delay.valid() {
             return;
         }
@@ -899,6 +905,18 @@ impl Monitor {
 
     /// Prints any signature not yet announced this match as a live `!` line, once
     /// on detection (cadence: announce-once, then it only reappears in the summary).
+    /// Surface an engine sync/resync window as a live event: a `!` log line and
+    /// an overlay flash, plus a match tally for the summary. `pause_ms` is how
+    /// long the stream paused before the catch-up burst.
+    fn note_sync(&mut self, ts: Micros, pause_ms: u32) {
+        self.sync_events += 1;
+        out(format!(
+            "  {YELLOW}!{RESET} {} sync window - engine resync (stream paused ~{pause_ms} ms, then caught up)\n",
+            fmt_hm(ts)
+        ));
+        self.overlay_flash(Some(crate::overlay::Flash::Sync));
+    }
+
     fn announce_new(&mut self, ts: Micros, found: &[crate::p2p_delay::Signature]) {
         for (kind, msg) in found {
             if self.announced.insert(kind) {
@@ -988,7 +1006,9 @@ impl Monitor {
             out(self.delay_change_line(ts, cur, delta));
             self.overlay_flash(Some(delay_flash(delta)));
         }
-        self.jitter.on_in(ts);
+        if let Some(pause_ms) = self.jitter.on_in(ts) {
+            self.note_sync(ts, pause_ms);
+        }
         if self.p2p_delay_recap_start == 0 {
             self.p2p_delay_recap_start = ts;
         }
@@ -1132,6 +1152,14 @@ impl Monitor {
                 out(format!(
                     "  {DIM}Opponent packet size avg {} B (frame-packing proxy){RESET}\n",
                     self.p2p_delay.in_paylen_avg(),
+                ));
+            }
+            // Engine sync/resync windows (both modes): a tally of the pause-then-
+            // catch-up stalls flagged live. Observational.
+            if self.sync_events > 0 {
+                out(format!(
+                    "  {DIM}Sync windows (engine resync): {}{RESET}\n",
+                    self.sync_events,
                 ));
             }
             // Named signatures for both modes: P2P reads the opponent's own stream;

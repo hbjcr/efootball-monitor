@@ -6,6 +6,13 @@
   the opponent's stream, shown per-minute in the recap (`opp pkt N B`), in the match summary, and live in the
   overlay. Larger payloads pack more redundant/catch-up frames, so this is a frame-packing proxy you can watch —
   surfaced as a neutral measurement, not a verdict.
+* **Upload/download KB/s shown to 2 decimals** (recap, summary, overlay), so the small up/down difference is
+  visible. In practice up and down are within ~1–2% and the direction varies by match; the "more uploaded"
+  impression is a packet-count effect (more small upload packets vs fewer larger download packets), not bytes.
+* **Sync-window events (both modes), live + summary.** Each engine sync/resync — the stream pausing (a >70 ms
+  hold) then catching up in a burst — now fires a live `! … sync window - engine resync (stream paused ~N ms …)`
+  log line and a `SYNC` overlay flash, with a match tally (`Sync windows (engine resync): N`). Detected from the
+  inbound timing, so it works in P2P and client-server. One cluster of back-to-back holds counts once.
 * **Did NOT ship a "staleness ms" metric.** Investigation of the outbound byte-5 field (the project note read it
   as "100 ms units since last received from peer") showed it is actually a ramping counter: in-play values form a
   uniform 1→144 ramp while packets keep arriving every ~18 ms, which is inconsistent with a time-since-received
