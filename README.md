@@ -6,9 +6,7 @@
 
 **Never trust the bars.**
 
-Runs on **Windows, macOS and Linux**. Free and open source.
-
-*[Version française](README.fr.md)*
+Runs on **Windows and Linux**. Free and open source.
 
 eFootball shows you five bars, and then your passes arrive half a second late. This tool watches the game's network
 traffic so you can see what is actually going on: which server you got (or which opponent, in peer-to-peer), the
@@ -117,19 +115,19 @@ What is visible depends on the mode, and the tool says so:
   engine cheats leave no network signature in either mode — the summary states this plainly rather than implying a
   clean stream means a clean match.
 
-## Windows, macOS, Linux
+How each signature and metric is actually computed — the ack-offset, the hold-and-release timing, the latency-inflation
+triggers, the sync-window detection — is documented in [docs/DETECTION.md](docs/DETECTION.md).
 
-The same tool runs natively on all three, with the same features (only the overlay window is Windows-only).
+## Windows and Linux
 
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| Playing on PC | ✓ | (eFootball is Windows only) | ✓ with Proton / Steam Deck |
-| Playing on PlayStation / Xbox | ✓ | ✓ | ✓ |
-| Overlay window | ✓ | | |
-| Prebuilt binary in Releases | ✓ | build from source | ✓ |
+The same tool runs natively on both, with the same features (only the overlay window is Windows-only).
 
-Prebuilt downloads are provided for **Windows and Linux**. macOS is fully supported but not prebuilt — [build it from
-source](#building) (it's one `cargo build`).
+| | Windows | Linux |
+|---|---|---|
+| Playing on PC | ✓ | ✓ with Proton / Steam Deck |
+| Playing on PlayStation / Xbox | ✓ | ✓ |
+| Overlay window | ✓ | |
+| Prebuilt binary in Releases | ✓ | ✓ |
 
 Console players: run it on any computer connected to a router or switch that can mirror the console's port (see
 [Requirements](#requirements)).
@@ -193,7 +191,6 @@ This is a community project. It is not affiliated with or endorsed by Konami.
 - **Windows 10/11**: [Npcap](https://npcap.com/#download) (free, from the Nmap project), default options.
 - **Linux**: `libpcap`, usually already there. Run with `sudo`, or once:
   `sudo setcap cap_net_raw,cap_net_admin+eip ./efootball-monitor`
-- **macOS**: nothing to install. Run with `sudo`.
 
 On PC, run it on the machine where the game runs. Ethernet is better but Wi-Fi usually works.
 
@@ -206,8 +203,7 @@ traffic on that adapter, so will this.
 ## Installation
 
 1. Windows only: install [Npcap](https://npcap.com/#download).
-2. Download the archive for your system from [Releases](../../releases) and extract it somewhere. (Windows and Linux
-   are prebuilt; on macOS, [build from source](#building).)
+2. Download the archive for your system from [Releases](../../releases) and extract it somewhere.
 3. Optional: the free IP2Location LITE DB3 database, to locate peer-to-peer opponents.
    - Make a free account on <https://lite.ip2location.com>.
    - Download DB3 LITE BIN for IPv4 (`IP2LOCATION-LITE-DB3.BIN`), and the IPv6 one if you want
@@ -362,7 +358,7 @@ To report a problem, open an issue with the *Detection problem* template and att
 **`Npcap is not installed`**: install it from <https://npcap.com/#download> and restart the program.
 
 **`No network interfaces found`**: on Windows, reinstall Npcap. If you checked "Restrict Npcap driver's access to
-Administrators only", run as administrator. On Linux/macOS, use `sudo`.
+Administrators only", run as administrator. On Linux, use `sudo`.
 
 **Nothing happens when a match is found**: probably the wrong interface, try another number. It can also be a TCP
 match, or port mirroring not set up (consoles).
@@ -390,9 +386,10 @@ cargo test               # unit tests + replays every capture in fixtures/
 ```
 
 On Linux install `libpcap-dev` first. On Windows, get the [Npcap SDK](https://npcap.com/#download) and
-`set LIBPCAP_LIBDIR=C:\path\to\npcap-sdk\Lib\x64`. On macOS, `cargo build --release` is all you need.
+`set LIBPCAP_LIBDIR=C:\path\to\npcap-sdk\Lib\x64`.
 
 How matches are detected: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+How cheats are detected: [docs/DETECTION.md](docs/DETECTION.md).
 Refreshing the cloud IP lists: `python3 tools/update_cloud_ranges.py`.
 
 ## Credits

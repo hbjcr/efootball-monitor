@@ -7,6 +7,9 @@
   so it reads distinctly from the input-delay indicator next to it.
 * **Download line back on the chart.** The send-rate chart again draws a light-blue download line over its translucent
   blue band, alongside the light-green upload line.
+* **Documentation refreshed.** README brought up to date with the current overlay, flags (overlay and IP on by
+  default) and output formats; a new `docs/DETECTION.md` documents how each metric and signature is detected. The
+  French README was removed and the docs now cover Windows and Linux only.
 
 ## 0.1.0-beta.17 — 2026-12-23
 
