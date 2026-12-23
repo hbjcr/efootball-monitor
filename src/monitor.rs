@@ -293,6 +293,7 @@ impl Monitor {
                 },
                 area: i.area.clone(),
                 ip: i.ip.clone(),
+                port: i.port,
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
