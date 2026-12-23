@@ -129,9 +129,9 @@ pub fn lines(s: &Status) -> [String; 4] {
                 format!("CLIENT-SERVER  ·  {provider}")
             };
             let lat = if *latency > 0 {
-                format!("{latency} ms")
+                format!("ping {latency} ms")
             } else {
-                "-- ms".into()
+                "ping -- ms".into()
             };
             let whose = if *p2p { "Opponent" } else { "Server" };
             let who = if area.is_empty() {
@@ -158,12 +158,9 @@ pub fn lines(s: &Status) -> [String; 4] {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
             // Send rates moved to the chart legend (down/up with live values), so
-            // the stats line stays short enough not to clip.
-            let _ = (kbps_in, kbps_out);
-            // Observational: opponent packet size (frame-packing proxy).
-            if *opp_pkt_b > 0 {
-                stats.push_str(&format!("   opp {opp_pkt_b}B"));
-            }
+            // the stats line stays short enough not to clip. Opponent packet size
+            // is still reported in the terminal recap/summary, not the overlay.
+            let _ = (kbps_in, kbps_out, opp_pkt_b);
             [head, who, ipline, stats]
         }
     }
@@ -563,8 +560,8 @@ mod win {
             y: CHART_BOT - ((v / ymax).clamp(0.0, 1.0) * h) as i32,
         };
 
-        // Download = filled band; its top edge is the download level. No separate
-        // download line, so it never merges with the upload line.
+        // Download = filled band (its translucent shadow); a light-blue edge line
+        // is drawn over it below, with the light-green upload line on top.
         let mut area: Vec<POINT> = Vec::with_capacity(n + 2);
         area.push(POINT {
             x: CHART_L,
@@ -638,17 +635,20 @@ mod win {
         DeleteObject(grid as _);
         DeleteObject(axfont as _);
 
-        // Upload = bright green line on top of the band and grid.
-        let pts: Vec<POINT> = hist
-            .iter()
-            .enumerate()
-            .map(|(i, &(_, u))| point(i, u))
-            .collect();
-        let pen = CreatePen(PS_SOLID as _, 2, colorref(UP_RGB));
-        let old = SelectObject(hdc, pen as _);
-        Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-        SelectObject(hdc, old);
-        DeleteObject(pen as _);
+        // Download edge (light blue) over its own translucent band, then upload
+        // (light green) on top — both drawn over the band and grid.
+        for (up, col) in [(false, DOWN_RGB), (true, UP_RGB)] {
+            let pts: Vec<POINT> = hist
+                .iter()
+                .enumerate()
+                .map(|(i, &(d, u))| point(i, if up { u } else { d }))
+                .collect();
+            let pen = CreatePen(PS_SOLID as _, 2, colorref(col));
+            let old = SelectObject(hdc, pen as _);
+            Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+            SelectObject(hdc, old);
+            DeleteObject(pen as _);
+        }
     }
 
     unsafe fn paint(hwnd: HWND) {
@@ -759,7 +759,7 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "182 ms   2.5% loss   input delay -- ms".to_string()
+                "ping 182 ms   2.5% loss   input delay -- ms".to_string()
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -784,7 +784,7 @@ mod tests {
         };
         assert_eq!(
             lines(&s)[3],
-            "42 ms   0.0% loss   input delay 519 ms".to_string()
+            "ping 42 ms   0.0% loss   input delay 519 ms".to_string()
         );
     }
 
@@ -808,14 +808,17 @@ mod tests {
         assert_eq!(l[0], "PEER-TO-PEER");
         assert_eq!(l[1], "Opponent: USA-Texas-Dallas");
         assert_eq!(l[2], "135.135.200.206:32997");
-        assert_eq!(l[3], "60 ms   0.0% loss   input delay 92 ms   lag 16.2s");
+        assert_eq!(
+            l[3],
+            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16.2s"
+        );
     }
 
     #[test]
     fn match_lines_keep_throughput_off_stats_line() {
-        // Send rates render in the chart legend now, not the text stats line, so
-        // the stats line stays short enough not to clip. Opponent packet size,
-        // which has no chart, still appears here.
+        // Send rates render in the chart legend, not the text stats line; opponent
+        // packet size is reported in the terminal recap/summary, not the overlay.
+        // Neither appears here, keeping the line short enough not to clip.
         let s = Status::Match {
             p2p: true,
             provider: String::new(),
@@ -835,7 +838,11 @@ mod tests {
             !stats.contains("KB/s"),
             "throughput must not be on the stats line: {stats}"
         );
-        assert_eq!(stats, "24 ms   0.0% loss   input delay 24 ms   opp 104B");
+        assert!(
+            !stats.contains("opp"),
+            "opponent packet size must not be on the overlay stats line: {stats}"
+        );
+        assert_eq!(stats, "ping 24 ms   0.0% loss   input delay 24 ms");
     }
 
     #[test]
