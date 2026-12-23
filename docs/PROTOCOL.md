@@ -24,7 +24,7 @@ with 10 messages or fewer are ignored. The match is considered over after **8 s*
 During the match the tool measures the server latency once per second with a TCP connection to the server's game port
 (`connect()` time; 1000 ms when it fails). Servers using port 5735 do not accept TCP and are measured with an ICMP echo.
 
-### Input delay (experimental)
+### Input delay (reverse-engineered)
 
 Client-server game packets also carry obfuscated 16-bit counters behind static XOR masks. The real value counts
 *down*: `value = 0xFFFF − (raw ^ mask)`. Two of them let the tool estimate accumulated input delay:
@@ -61,7 +61,7 @@ After 100 game-data messages from the peer, the session is considered started an
 `0x080b`/`0x090b` from other addresses are ignored). Packet loss is computed per group as above. The match is over
 after **3 s** without peer-to-peer messages.
 
-### Game-data layout (input delay, experimental)
+### Game-data layout (input delay, reverse-engineered)
 
 Within a `0x0000` game-data packet the monitor reads the following fields to estimate input delay in P2P. These are
 reverse-engineered and undocumented; treat them as best-effort. Byte 2 (the group id above) is the high byte of a

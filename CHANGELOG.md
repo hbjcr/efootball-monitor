@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.0 — 2026-12-23
+
+First production release. Finalizes the `0.1.0-beta` series below into a stable build. What it does:
+
+* **Match detection** — identifies each eFootball match as client-server (Konami relay) or peer-to-peer, with the
+  server's cloud provider and region, or the opponent's country/city (with IP2Location), shown before you accept.
+* **Live connection quality** — latency every second with a GOOD/OK/FAR hint and a sparkline, packet loss with
+  change alerts, and the game's pre-match speed test to every Konami server.
+* **Input delay** — the lag the netcode adds on top of ping, reported per minute as a floor/peak range in both modes
+  (client-server ack-offset, peer-to-peer probe round-trip), with sustained changes surfaced as they happen.
+* **Network-manipulation signatures** — named, evidence-bearing observations (latency inflation, hold-and-release
+  stream throttling, frame starvation, injected latency spikes, send-rate cap), live and in the match summary, plus
+  engine sync-window detection. Reported as data for you to judge — never as a verdict.
+* **Overlay (Windows)** — an always-on-top window with the match, the stats line, and a live send-rate chart with
+  speed/time axes.
+* **History and captures** — every match logged to `matchlogs.csv`; record to `.pcap`, replay, and anonymize for
+  sharing.
+
+Passive capture only (like Wireshark): it never sends, injects, delays or alters a packet, and never touches the
+game's files or memory. Windows and Linux. Detection rests on reverse-engineered, undocumented fields that a game
+update may change; see [docs/DETECTION.md](docs/DETECTION.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## 0.1.0-beta.19 — 2026-12-23
 
 * **Input delay is reported as measured, not adjusted by assumption.** We investigated re-anchoring the input-delay
