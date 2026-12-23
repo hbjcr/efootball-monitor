@@ -24,6 +24,10 @@ const MICRO_HI_US: i64 = 70_000;
 const BUNCH_US: i64 = NOMINAL_US / 2; // ~9.3 ms
 /// Ignore absurd gaps (match paused / capture seam) so they don't dominate.
 const SANE_MAX_US: i64 = 2_000_000;
+/// A sync/resync window: the stream pauses (a hold, > `MICRO_HI_US`) and the very
+/// next packet lands as a catch-up burst (< `BUNCH_US`). That pause-then-bundle is
+/// the engine resync footprint. Debounced so one stall cluster is one event.
+const SYNC_DEBOUNCE_US: i64 = 1_500_000;
 /// Need at least this many samples in a period to report (a full minute at
 /// 54 pkt/s is ~3200; a partial first period can be short).
 const MIN_SAMPLES: usize = 300;
@@ -31,7 +35,9 @@ const MIN_SAMPLES: usize = 300;
 #[derive(Default)]
 pub struct Jitter {
     last_ts: Option<i64>,
-    gaps: Vec<i64>, // inter-arrival gaps (us) this period
+    gaps: Vec<i64>,            // inter-arrival gaps (us) this period
+    prev_gap: Option<i64>,     // the gap before the current one (for sync detection)
+    last_sync_ts: Option<i64>, // when the last sync event fired (debounce)
 }
 
 pub struct JitterSummary {
@@ -43,14 +49,28 @@ pub struct JitterSummary {
 
 impl Jitter {
     /// Record one inbound game-packet arrival (timestamp in microseconds).
-    pub fn on_in(&mut self, ts: i64) {
+    /// Returns `Some(pause_ms)` when this arrival completes a sync/resync window:
+    /// a hold immediately followed by a catch-up burst. Debounced, so a cluster of
+    /// back-to-back holds reports once (on the final hold-then-catch-up).
+    pub fn on_in(&mut self, ts: i64) -> Option<u32> {
+        let mut event = None;
         if let Some(last) = self.last_ts {
             let g = ts - last;
             if g > 0 && g < SANE_MAX_US {
+                if let Some(prev) = self.prev_gap {
+                    // Pause (prev) then immediate catch-up burst (g) = a resync.
+                    let fresh = self.last_sync_ts.is_none_or(|t| ts - t >= SYNC_DEBOUNCE_US);
+                    if prev > MICRO_HI_US && g < BUNCH_US && fresh {
+                        self.last_sync_ts = Some(ts);
+                        event = Some((prev / 1000) as u32);
+                    }
+                }
                 self.gaps.push(g);
+                self.prev_gap = Some(g);
             }
         }
         self.last_ts = Some(ts);
+        event
     }
 
     /// Summarise the gaps accumulated since the last call and start a new period.
@@ -128,6 +148,38 @@ mod tests {
         feed(&mut j, &gaps);
         let s = j.take_period().unwrap();
         assert_eq!(s.micro_stalls, 0);
+    }
+
+    #[test]
+    fn sync_window_fires_on_hold_then_catch_up() {
+        // A clean stream, then a 120 ms pause immediately followed by a 3 ms
+        // catch-up burst = one sync window. A second cluster within the debounce
+        // must not double-fire; a far-apart one must fire again.
+        let mut j = Jitter::default();
+        let mut t = 1_000_000i64;
+        assert_eq!(j.on_in(t), None);
+        for _ in 0..200 {
+            t += NOMINAL_US;
+            assert_eq!(j.on_in(t), None, "clean stream is silent");
+        }
+        t += 120_000; // the pause (hold)
+        assert_eq!(j.on_in(t), None, "the hold alone does not fire");
+        t += 3_000; // catch-up burst
+        assert_eq!(j.on_in(t), Some(120), "hold-then-burst = a sync window");
+        // Another hold+burst immediately after is within the debounce: silent.
+        t += 100_000;
+        j.on_in(t);
+        t += 3_000;
+        assert_eq!(j.on_in(t), None, "debounced within the cluster");
+        // A hold without a catch-up (normal gap after) does not fire.
+        for _ in 0..120 {
+            t += NOMINAL_US;
+            j.on_in(t);
+        } // clear the debounce window
+        t += 120_000;
+        j.on_in(t);
+        t += NOMINAL_US; // normal gap, not a catch-up
+        assert_eq!(j.on_in(t), None, "a hold with no catch-up is not a sync");
     }
 
     #[test]

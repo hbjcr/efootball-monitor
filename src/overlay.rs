@@ -57,6 +57,8 @@ pub enum Flash {
     DelayUp,
     /// Input delay stepped down (recovered).
     DelayDown,
+    /// Engine sync/resync window: the stream paused then caught up in a burst.
+    Sync,
 }
 
 impl Flash {
@@ -72,6 +74,7 @@ impl Flash {
             Flash::Dup => 0x34d399,       // green
             Flash::DelayUp => 0xf87171,   // red
             Flash::DelayDown => 0x4ade80, // green
+            Flash::Sync => 0x22d3ee,      // cyan
         }
     }
 
@@ -87,6 +90,7 @@ impl Flash {
             Flash::Dup => "DUP",
             Flash::DelayUp => "DELAY \u{2191}",
             Flash::DelayDown => "DELAY \u{2193}",
+            Flash::Sync => "SYNC",
         }
     }
 }
