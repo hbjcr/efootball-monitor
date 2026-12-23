@@ -218,21 +218,34 @@ mod win {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::Mutex;
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WIDTH: i32 = 380;
-    const HEIGHT: i32 = 144;
+    const HEIGHT: i32 = 244;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
     const FADE_MS: u128 = 2600;
+    /// Send-rate chart geometry and history length (one sample per second).
+    const CHART_TOP: i32 = 132;
+    const CHART_BOT: i32 = 200;
+    const CHART_L: i32 = 18;
+    const CHART_R: i32 = WIDTH - 14;
+    const CHART_MAX: usize = 240; // ~4 min of 1 Hz samples
+    const DOWN_RGB: u32 = 0x60a5fa; // blue, matches the download arrow
+    const UP_RGB: u32 = 0x34d399; // green, matches the upload arrow
 
     static HWND_: AtomicIsize = AtomicIsize::new(0);
     static STATUS: Mutex<Option<Status>> = Mutex::new(None);
     static EVENTS: Mutex<Vec<(Instant, Flash)>> = Mutex::new(Vec::new());
     static HAD_EVENTS: AtomicBool = AtomicBool::new(false);
+    /// Per-second (down, up) KB/s history for the chart, and the sampling clock
+    /// plus the match key that owns it (cleared when the match changes).
+    static HIST: Mutex<Vec<(f32, f32)>> = Mutex::new(Vec::new());
+    static LAST_SAMPLE: Mutex<Option<Instant>> = Mutex::new(None);
+    static HIST_KEY: Mutex<String> = Mutex::new(String::new());
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -264,6 +277,7 @@ mod win {
     }
 
     pub fn update(status: Status) {
+        sample_chart(&status);
         let mut cur = STATUS.lock().unwrap();
         if cur.as_ref() == Some(&status) {
             return;
@@ -274,6 +288,45 @@ mod win {
         if hwnd != 0 {
             // SAFETY: posting to a window owned by another thread is allowed.
             unsafe { PostMessageW(hwnd as HWND, WM_STATUS, 0, 0) };
+        }
+    }
+
+    /// Append a (down, up) KB/s point ~once a second while a match is live, and
+    /// reset the history when the match (or mode/opponent) changes.
+    fn sample_chart(status: &Status) {
+        let Status::Match {
+            p2p,
+            area,
+            ip,
+            kbps_in,
+            kbps_out,
+            ..
+        } = status
+        else {
+            // Between matches: drop the history so the next match starts clean.
+            HIST.lock().unwrap().clear();
+            *LAST_SAMPLE.lock().unwrap() = None;
+            HIST_KEY.lock().unwrap().clear();
+            return;
+        };
+        let key = format!("{p2p}|{area}|{ip}");
+        let mut hist = HIST.lock().unwrap();
+        let mut last = LAST_SAMPLE.lock().unwrap();
+        let mut hkey = HIST_KEY.lock().unwrap();
+        if *hkey != key {
+            hist.clear();
+            *last = None;
+            *hkey = key;
+        }
+        let now = Instant::now();
+        let due = last.is_none_or(|t| now.duration_since(t).as_millis() >= 1000);
+        if due && (*kbps_in > 0.0 || *kbps_out > 0.0 || !hist.is_empty()) {
+            hist.push((*kbps_in, *kbps_out));
+            let n = hist.len();
+            if n > CHART_MAX {
+                hist.drain(0..n - CHART_MAX);
+            }
+            *last = Some(now);
         }
     }
 
@@ -411,6 +464,62 @@ mod win {
         SelectObject(hdc, old);
     }
 
+    /// Draw the send-rate sparkline: download (blue) and upload (green) KB/s over
+    /// the recent history, auto-scaled, with the peak value and a small legend.
+    unsafe fn draw_chart(hdc: HDC) {
+        let hist = HIST.lock().unwrap();
+        let panel = RECT {
+            left: CHART_L - 4,
+            top: CHART_TOP - 2,
+            right: CHART_R + 4,
+            bottom: CHART_BOT + 2,
+        };
+        let pbg = CreateSolidBrush(colorref(0x0b1220));
+        FillRect(hdc, &panel, pbg);
+        DeleteObject(pbg as _);
+
+        let maxv = hist.iter().map(|&(a, b)| a.max(b)).fold(2.0f32, f32::max);
+
+        let tiny = font(12, FW_NORMAL as i32);
+        text(
+            hdc,
+            CHART_L,
+            CHART_TOP - 16,
+            &format!("send rate — peak {maxv:.1} KB/s"),
+            tiny,
+            0x6b7280,
+        );
+        text(hdc, CHART_R - 86, CHART_TOP - 16, "down", tiny, DOWN_RGB);
+        text(hdc, CHART_R - 30, CHART_TOP - 16, "up", tiny, UP_RGB);
+        DeleteObject(tiny as _);
+
+        if hist.len() < 2 {
+            let f = font(13, FW_NORMAL as i32);
+            text(hdc, CHART_L, CHART_TOP + 24, "collecting…", f, 0x6b7280);
+            DeleteObject(f as _);
+            return;
+        }
+        let n = hist.len();
+        let w = (CHART_R - CHART_L) as f32;
+        let h = (CHART_BOT - CHART_TOP) as f32;
+        let point = |i: usize, v: f32| POINT {
+            x: CHART_L + (i as f32 / (n - 1) as f32 * w) as i32,
+            y: CHART_BOT - ((v / maxv).clamp(0.0, 1.0) * h) as i32,
+        };
+        for (up, col) in [(false, DOWN_RGB), (true, UP_RGB)] {
+            let pts: Vec<POINT> = hist
+                .iter()
+                .enumerate()
+                .map(|(i, &(d, u))| point(i, if up { u } else { d }))
+                .collect();
+            let pen = CreatePen(PS_SOLID as _, 2, colorref(col));
+            let old = SelectObject(hdc, pen as _);
+            Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+            SelectObject(hdc, old);
+            DeleteObject(pen as _);
+        }
+    }
+
     unsafe fn paint(hwnd: HWND) {
         let status = STATUS.lock().unwrap().clone().unwrap_or(Status::Waiting);
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -459,6 +568,11 @@ mod win {
         let tiny = font(12, FW_NORMAL as i32);
         text(hdc, WIDTH - 100, 11, &format!("v{VERSION}"), tiny, 0x6b7280);
         DeleteObject(tiny as _);
+
+        // Send-rate sparkline (download + upload KB/s over recent history).
+        if matches!(status, Status::Match { .. }) {
+            draw_chart(hdc);
+        }
 
         // Event notifications: each event appears as a text label (HOLD / STARVE
         // / SPIKE / BURST) and fades out over FADE_MS. Newest on the left, older
