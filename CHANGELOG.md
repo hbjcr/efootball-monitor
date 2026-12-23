@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.13 — 2026-12-22
+
+* **Send-rate sparkline in the overlay.** The overlay now draws a live line chart of download (blue) and upload
+  (green) KB/s over the last few minutes (1 Hz samples, auto-scaled, peak value labelled), so the up/down balance
+  and trend are visible at a glance. The overlay window is taller to fit it; history resets each match.
+
 ## 0.1.0-beta.12 — 2026-12-22
 
 * **Opponent packet-size readout (P2P), live + summary.** New observational metric: the average payload size of
@@ -9,9 +15,6 @@
 * **Upload/download KB/s shown to 2 decimals** (recap, summary, overlay), so the small up/down difference is
   visible. In practice up and down are within ~1–2% and the direction varies by match; the "more uploaded"
   impression is a packet-count effect (more small upload packets vs fewer larger download packets), not bytes.
-* **Send-rate sparkline in the overlay.** The overlay now draws a live line chart of download (blue) and upload
-  (green) KB/s over the last few minutes (1 Hz samples, auto-scaled, peak value labelled), so the up/down balance
-  and trend are visible at a glance. The overlay window is taller to fit it; history resets each match.
 * **Sync-window events (both modes), live + summary.** Each engine sync/resync — the stream pausing (a >70 ms
   hold) then catching up in a burst — now fires a live `! … sync window - engine resync (stream paused ~N ms …)`
   log line and a `SYNC` overlay flash, with a match tally (`Sync windows (engine resync): N`). Detected from the
