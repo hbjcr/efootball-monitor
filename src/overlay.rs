@@ -17,6 +17,8 @@ pub enum Status {
         area: String,
         /// Opponent/server IP, shown next to the area.
         ip: String,
+        /// Opponent/server UDP port, appended to the IP line. 0 hides it.
+        port: u16,
         /// Latest latency in ms (initial latency until the first sample).
         latency: i64,
         loss: f32,
@@ -110,6 +112,7 @@ pub fn lines(s: &Status) -> [String; 4] {
             provider,
             area,
             ip,
+            port,
             latency,
             loss,
             delay_ms,
@@ -136,8 +139,14 @@ pub fn lines(s: &Status) -> [String; 4] {
             } else {
                 format!("{whose}: {area}")
             };
-            // The opponent/server IP sits on its own line (empty when hidden).
-            let ipline = ip.clone();
+            // The opponent/server IP:port sits on its own line (empty when hidden).
+            let ipline = if ip.is_empty() {
+                String::new()
+            } else if *port > 0 {
+                format!("{ip}:{port}")
+            } else {
+                ip.clone()
+            };
             // The current input delay is always shown (a permanent readout);
             // "-- ms" until the first measurement is available.
             let d = match delay_ms {
@@ -464,19 +473,6 @@ mod win {
 
     /// Draw the send-rate sparkline: download (blue) and upload (green) KB/s over
     /// the recent history, auto-scaled, with the peak value and a small legend.
-    // Small filled color chip for the legend.
-    unsafe fn swatch(hdc: HDC, x: i32, y: i32, col: u32) {
-        let r = RECT {
-            left: x,
-            top: y,
-            right: x + 11,
-            bottom: y + 9,
-        };
-        let b = CreateSolidBrush(colorref(col));
-        FillRect(hdc, &r, b);
-        DeleteObject(b as _);
-    }
-
     unsafe fn draw_chart(hdc: HDC) {
         let hist = HIST.lock().unwrap();
         let panel = RECT {
@@ -494,36 +490,25 @@ mod win {
         let w = (CHART_R - CHART_L) as f32;
         let h = (CHART_BOT - CHART_TOP) as f32;
 
-        // Faint gridlines at 0 / 50 / 100% of the current scale.
-        let grid = CreatePen(PS_SOLID as _, 1, colorref(GRID_RGB));
-        let og = SelectObject(hdc, grid as _);
-        for frac in [0.0f32, 0.5, 1.0] {
-            let y = CHART_BOT - (frac * h) as i32;
-            MoveToEx(hdc, CHART_L, y, std::ptr::null_mut());
-            LineTo(hdc, CHART_R, y);
-        }
-        SelectObject(hdc, og);
-        DeleteObject(grid as _);
-
-        // Title (left) + peak scale; legend with live values (right).
+        // Legend only: colored arrows + live values (no title, no swatches).
+        // Blue down-arrow keys the filled band; green up-arrow keys the line.
         let tiny = font(12, FW_NORMAL as i32);
         text(
             hdc,
-            CHART_L,
+            CHART_R - 128,
             CHART_TOP - 16,
-            &format!("send rate · peak {maxv:.1} KB/s"),
+            &format!("\u{2193}{cur_d:.2}"),
             tiny,
-            0x6b7280,
+            DOWN_RGB,
         );
-        let up_lbl = format!("up {cur_u:.2}");
-        let dn_lbl = format!("down {cur_d:.2}");
-        // Right-anchored: [sw] up X.XX   [sw] down Y.YY
-        let up_x = CHART_R - 66;
-        let dn_x = up_x - 96;
-        swatch(hdc, dn_x, CHART_TOP - 15, DOWN_RGB);
-        text(hdc, dn_x + 15, CHART_TOP - 16, &dn_lbl, tiny, DOWN_RGB);
-        swatch(hdc, up_x, CHART_TOP - 15, UP_RGB);
-        text(hdc, up_x + 15, CHART_TOP - 16, &up_lbl, tiny, UP_RGB);
+        text(
+            hdc,
+            CHART_R - 60,
+            CHART_TOP - 16,
+            &format!("\u{2191}{cur_u:.2}"),
+            tiny,
+            UP_RGB,
+        );
         DeleteObject(tiny as _);
 
         if hist.len() < 2 {
@@ -538,8 +523,8 @@ mod win {
             y: CHART_BOT - ((v / maxv).clamp(0.0, 1.0) * h) as i32,
         };
 
-        // Download as a filled area (dim blue), so it reads as a solid band even
-        // when upload rides right on top of it.
+        // Download = filled band; its top edge is the download level. No separate
+        // download line, so it never merges with the upload line.
         let mut area: Vec<POINT> = Vec::with_capacity(n + 2);
         area.push(POINT {
             x: CHART_L,
@@ -561,20 +546,28 @@ mod win {
         SelectObject(hdc, ob);
         DeleteObject(fill as _);
 
-        // Download edge (blue) then upload (bright green) on top — the green line
-        // stays visible whether it sits above or inside the blue band.
-        for (up, col, wgt) in [(false, DOWN_RGB, 2), (true, UP_RGB, 2)] {
-            let pts: Vec<POINT> = hist
-                .iter()
-                .enumerate()
-                .map(|(i, &(d, u))| point(i, if up { u } else { d }))
-                .collect();
-            let pen = CreatePen(PS_SOLID as _, wgt, colorref(col));
-            let old = SelectObject(hdc, pen as _);
-            Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-            SelectObject(hdc, old);
-            DeleteObject(pen as _);
+        // Gridlines on top of the fill (drawn after it) so they stay visible.
+        let grid = CreatePen(PS_SOLID as _, 1, colorref(GRID_RGB));
+        let og = SelectObject(hdc, grid as _);
+        for frac in [0.0f32, 0.5, 1.0] {
+            let y = CHART_BOT - (frac * h) as i32;
+            MoveToEx(hdc, CHART_L, y, std::ptr::null_mut());
+            LineTo(hdc, CHART_R, y);
         }
+        SelectObject(hdc, og);
+        DeleteObject(grid as _);
+
+        // Upload = bright green line on top of the band and grid.
+        let pts: Vec<POINT> = hist
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, u))| point(i, u))
+            .collect();
+        let pen = CreatePen(PS_SOLID as _, 2, colorref(UP_RGB));
+        let old = SelectObject(hdc, pen as _);
+        Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+        SelectObject(hdc, old);
+        DeleteObject(pen as _);
     }
 
     unsafe fn paint(hwnd: HWND) {
@@ -670,6 +663,7 @@ mod tests {
             provider: "Google Cloud asia-northeast1".into(),
             area: "Tokyo, Japan".into(),
             ip: String::new(),
+            port: 0,
             latency: 182,
             loss: 2.5,
             delay_ms: None,
@@ -698,6 +692,7 @@ mod tests {
             provider: String::new(),
             area: "Tokyo, Japan".into(),
             ip: String::new(),
+            port: 0,
             latency: 42,
             loss: 0.0,
             delay_ms: Some(519),
@@ -716,6 +711,7 @@ mod tests {
             provider: String::new(),
             area: "USA-Texas-Dallas".into(),
             ip: "135.135.200.206".into(),
+            port: 32997,
             latency: 60,
             loss: 0.0,
             delay_ms: Some(92),
@@ -727,7 +723,7 @@ mod tests {
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
         assert_eq!(l[1], "Opponent: USA-Texas-Dallas");
-        assert_eq!(l[2], "135.135.200.206");
+        assert_eq!(l[2], "135.135.200.206:32997");
         assert_eq!(l[3], "60 ms   0.0% loss   delay 92 ms   lag 16.2s");
     }
 
@@ -741,6 +737,7 @@ mod tests {
             provider: String::new(),
             area: String::new(),
             ip: String::new(),
+            port: 0,
             latency: 24,
             loss: 0.0,
             delay_ms: Some(24),
