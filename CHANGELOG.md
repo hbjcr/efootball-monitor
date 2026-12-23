@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-beta.19 — 2026-12-23
+
+* **Input delay is reported as measured, not adjusted by assumption.** We investigated re-anchoring the input-delay
+  baseline at each engine resync, so that a one-time offset step a resync can introduce would not read as sustained
+  input delay (a case where a value held for minutes but was not felt). Validated against real captures, it also
+  erased a genuine latency-inflation cheat: the same case that dropped a benign held value to zero collapsed a real
+  `avg 388 ms, peak 741 ms` inflation to `avg 39 ms` and flipped its rise/recovery balance, nearly hiding it. A benign
+  post-resync step and a real inflation are identical on the wire, so the re-anchor was **not shipped** — the monitor
+  continues to report the measured server-ack offset faithfully and lets the signature thresholds (which already
+  classified both cases correctly) and the reader draw the conclusion. Accuracy over interpretation.
+* Bundles the beta.18 changes below (beta.18 was not released separately).
+
 ## 0.1.0-beta.18 — 2026-12-23
 
 * **Overlay stats line tidied.** The opponent packet size (`opp N B`) is removed from the overlay — it is still
