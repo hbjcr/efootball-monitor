@@ -65,6 +65,9 @@ pub struct P2pSummary {
     pub holds: u32,
     pub dups: u32,
     pub starvations: u32,
+    /// Average opponent-packet payload size this period, bytes. Larger payloads
+    /// pack more redundant/catch-up frames; observational, not a verdict.
+    pub in_paylen_avg: u32,
     /// High one-sided loss while the round-trip stayed flat (lag-switch-like).
     pub drop_with_flat_rtt: bool,
 }
@@ -201,6 +204,10 @@ pub struct P2pDelay {
     m_worst_loss: f32,
     m_lag_switch: bool,
     m_baseline: i64,
+    // opponent payload size (observational frame-packing proxy)
+    m_paylen_sum: u64,
+    m_paylen_n: u32,
+    cur_paylen: f32,
     // most recent disruption (hold/starve/spike), for forced-disconnect detection
     last_event: Option<Micros>,
     // inbound throughput, counted in 1-second wall-clock buckets
@@ -218,6 +225,8 @@ pub struct P2pDelay {
     p_dups: u32,
     p_holds: u32,
     p_starv: u32,
+    p_paylen_sum: u64,
+    p_paylen_n: u32,
     in_starv: bool,
     p_rtts: Vec<i64>,
     p_peak: i64,
@@ -254,6 +263,9 @@ impl P2pDelay {
             m_worst_loss: 0.0,
             m_lag_switch: false,
             m_baseline: i64::MAX,
+            m_paylen_sum: 0,
+            m_paylen_n: 0,
+            cur_paylen: 0.0,
             last_event: None,
             cur_bucket: BUCKET_UNSET,
             cur_bucket_count: 0,
@@ -268,6 +280,8 @@ impl P2pDelay {
             p_dups: 0,
             p_holds: 0,
             p_starv: 0,
+            p_paylen_sum: 0,
+            p_paylen_n: 0,
             in_starv: false,
             p_rtts: Vec::new(),
             p_peak: 0,
@@ -421,6 +435,14 @@ impl P2pDelay {
             self.cur_bucket_count = 0;
         }
         self.cur_bucket_count += 1;
+        // Opponent payload size (frame-packing proxy): period + match average,
+        // plus a smoothed current value for the overlay.
+        let len = d.len() as u64;
+        self.p_paylen_sum += len;
+        self.p_paylen_n += 1;
+        self.m_paylen_sum += len;
+        self.m_paylen_n += 1;
+        self.cur_paylen = self.cur_paylen * 0.9 + d.len() as f32 * 0.1;
         if self.have_delay {
             self.sum_ms += self.cur_delay_ms;
             self.n_delay_samples += 1;
@@ -527,6 +549,11 @@ impl P2pDelay {
             holds: self.p_holds,
             dups: self.p_dups,
             starvations: self.p_starv,
+            in_paylen_avg: if self.p_paylen_n > 0 {
+                (self.p_paylen_sum / self.p_paylen_n as u64) as u32
+            } else {
+                0
+            },
             // Only meaningful with enough packets to trust the loss figure.
             drop_with_flat_rtt: received > 100 && loss_pct > 5.0 && rtt_flat,
         };
@@ -541,9 +568,24 @@ impl P2pDelay {
         self.p_dups = 0;
         self.p_holds = 0;
         self.p_starv = 0;
+        self.p_paylen_sum = 0;
+        self.p_paylen_n = 0;
         self.p_rtts.clear();
         self.p_peak = 0;
         out
+    }
+
+    /// Match-wide average opponent payload size, bytes (frame-packing proxy).
+    pub fn in_paylen_avg(&self) -> u32 {
+        if self.m_paylen_n > 0 {
+            (self.m_paylen_sum / self.m_paylen_n as u64) as u32
+        } else {
+            0
+        }
+    }
+    /// Smoothed current opponent payload size (bytes) for the live overlay.
+    pub fn cur_paylen_b(&self) -> u32 {
+        self.cur_paylen.round() as u32
     }
 }
 

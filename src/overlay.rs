@@ -28,6 +28,9 @@ pub enum Status {
         /// C-S) and of your own uploads, in KB/s. 0 until the first second.
         kbps_in: f32,
         kbps_out: f32,
+        /// Observational P2P metric: smoothed opponent packet size (bytes),
+        /// a frame-packing proxy. 0 in C-S or until measured.
+        opp_pkt_b: u32,
     },
 }
 
@@ -109,6 +112,7 @@ pub fn lines(s: &Status) -> [String; 4] {
             lag_ms,
             kbps_in,
             kbps_out,
+            opp_pkt_b,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -146,6 +150,10 @@ pub fn lines(s: &Status) -> [String; 4] {
                 stats.push_str(&format!(
                     "   \u{2193}{kbps_in:.0} \u{2191}{kbps_out:.0} KB/s"
                 ));
+            }
+            // Observational: opponent packet size (frame-packing proxy).
+            if *opp_pkt_b > 0 {
+                stats.push_str(&format!("   opp {opp_pkt_b}B"));
             }
             [head, who, ipline, stats]
         }
@@ -493,6 +501,7 @@ mod tests {
             lag_ms: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
+            opp_pkt_b: 0,
         };
         assert_eq!(
             lines(&s),
@@ -520,6 +529,7 @@ mod tests {
             lag_ms: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
+            opp_pkt_b: 0,
         };
         assert_eq!(lines(&s)[3], "42 ms   0.0% loss   delay 519 ms".to_string());
     }
@@ -537,6 +547,7 @@ mod tests {
             lag_ms: Some(16200),
             kbps_in: 0.0,
             kbps_out: 0.0,
+            opp_pkt_b: 0,
         };
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
@@ -558,6 +569,7 @@ mod tests {
             lag_ms: None,
             kbps_in: 9.0,
             kbps_out: 11.0,
+            opp_pkt_b: 0,
         };
         assert_eq!(
             lines(&s)[3],

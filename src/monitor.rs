@@ -300,6 +300,11 @@ impl Monitor {
                 },
                 kbps_in: self.throughput.in_kbps(),
                 kbps_out: self.throughput.out_kbps(),
+                opp_pkt_b: if i.p2p {
+                    self.p2p_delay.cur_paylen_b()
+                } else {
+                    0
+                },
             });
         }
         if self.cfg.overlay_file.is_none() {
@@ -1006,6 +1011,11 @@ impl Monitor {
         if s.starvations > 0 {
             extra += &format!(", {} starve", s.starvations);
         }
+        // Observational metric (not a verdict): opponent packet size, surfaced
+        // so the player can watch the frame-packing trend.
+        if s.in_paylen_avg > 0 {
+            extra += &format!("  ·  opp pkt {} B", s.in_paylen_avg);
+        }
         let jit = self.jitter_clause();
         let tp = self.throughput_clause();
         out(format!(
@@ -1114,6 +1124,14 @@ impl Monitor {
                     self.throughput.out_min(),
                     self.throughput.in_avg(),
                     self.throughput.in_min(),
+                ));
+            }
+            // Observational P2P metric (not a verdict): opponent packet size,
+            // a frame-packing proxy.
+            if i.p2p && self.p2p_delay.in_paylen_avg() > 0 {
+                out(format!(
+                    "  {DIM}Opponent packet size avg {} B (frame-packing proxy){RESET}\n",
+                    self.p2p_delay.in_paylen_avg(),
                 ));
             }
             // Named signatures for both modes: P2P reads the opponent's own stream;

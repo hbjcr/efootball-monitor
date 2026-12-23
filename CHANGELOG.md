@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-beta.12 — 2026-12-22
+
+* **Opponent packet-size readout (P2P), live + summary.** New observational metric: the average payload size of
+  the opponent's stream, shown per-minute in the recap (`opp pkt N B`), in the match summary, and live in the
+  overlay. Larger payloads pack more redundant/catch-up frames, so this is a frame-packing proxy you can watch —
+  surfaced as a neutral measurement, not a verdict.
+* **Did NOT ship a "staleness ms" metric.** Investigation of the outbound byte-5 field (the project note read it
+  as "100 ms units since last received from peer") showed it is actually a ramping counter: in-play values form a
+  uniform 1→144 ramp while packets keep arriving every ~18 ms, which is inconsistent with a time-since-received
+  reading. Rather than print an unverified interpretation as fact, byte-5 is left out of the output pending a
+  proper decode.
+
 ## 0.1.0-beta.11 — 2026-12-22
 
 * **Send-rate meter (KB/s), both sides.** New `throughput` tracker measures the wire byte-rate of the stream you
