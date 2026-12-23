@@ -315,7 +315,7 @@ impl Monitor {
             return;
         }
         let delay_txt = match self.overlay_delay_ms() {
-            Some(ms) => format!(" delay {ms}ms"),
+            Some(ms) => format!(" input delay {ms}ms"),
             None => String::new(),
         };
         let elapsed = (self.now - i.start) / 1_000_000;
@@ -821,13 +821,12 @@ impl Monitor {
             self.delay_recap_start = ts;
         }
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
-            let peak = self.delay.take_period_peak_ms();
+            let (floor, peak) = self.delay.take_period_range_ms();
             let jit = self.jitter_clause();
             let tp = self.throughput_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay {} ms (peak {peak} ms){jit}{tp}\n",
+                "  {DIM}{}{RESET}  input delay — floor {floor} ms · peak {peak} ms{jit}{tp}\n",
                 fmt_hm(ts),
-                self.delay.cur_ms(),
             ));
             self.delay_recap_start = ts;
             let elapsed = (ts - self.info.start) / 1_000_000;
@@ -840,14 +839,14 @@ impl Monitor {
     /// A live input-delay change line: increased or recovered, with the current total.
     /// Rings the terminal bell on an increase when sound is enabled.
     fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64) -> String {
-        let verb = if delta > 0 { "increased" } else { "recovered" };
+        let sign = if delta > 0 { "+" } else { "−" };
         let bell = if delta > 0 && self.cfg.sound {
             "\x07"
         } else {
             ""
         };
         format!(
-            "{bell}  {YELLOW}!{RESET} {} input delay {verb} {} ms (current input delay {cur} ms)\n",
+            "{bell}  {YELLOW}!{RESET} {} input delay change: {sign}{} ms → now {cur} ms\n",
             fmt_hm(ts),
             delta.abs(),
         )
@@ -1017,9 +1016,9 @@ impl Monitor {
             return;
         }
         let s = self.p2p_delay.take_period();
-        let delay = match (s.delay_ms, s.peak_ms) {
-            (Some(d), Some(p)) => format!("input delay {d} ms (peak {p} ms)"),
-            (Some(d), None) => format!("input delay {d} ms"),
+        let delay = match (s.floor_ms, s.peak_ms) {
+            (Some(f), Some(p)) => format!("input delay — floor {f} ms · peak {p} ms"),
+            (Some(f), None) => format!("input delay — floor {f} ms"),
             _ => "input delay --".to_string(),
         };
         let mut extra = format!("opp stream: loss {:.1}%", s.loss_pct);
@@ -1070,12 +1069,15 @@ impl Monitor {
         };
         let delay = if i.p2p {
             if self.p2p_delay.have_delay() {
-                format!("  {DIM}delay{RESET} {} ms", self.p2p_delay.cur_delay_ms())
+                format!(
+                    "  {DIM}input delay{RESET} {} ms",
+                    self.p2p_delay.cur_delay_ms()
+                )
             } else {
                 String::new()
             }
         } else if self.delay.valid() {
-            format!("  {DIM}delay{RESET} {} ms", self.delay.cur_ms())
+            format!("  {DIM}input delay{RESET} {} ms", self.delay.cur_ms())
         } else {
             String::new()
         };
@@ -1115,7 +1117,7 @@ impl Monitor {
             };
             let delay = if self.delay.valid() {
                 format!(
-                    " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
                     self.delay.avg_ms(),
                     self.delay.peak_ms(),
                     self.delay.increases(),
@@ -1123,7 +1125,7 @@ impl Monitor {
                 )
             } else if i.p2p && self.p2p_delay.have_delay() {
                 format!(
-                    " - input delay avg {} ms, peak {} ms, {} increases, {} decreases",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
                     self.p2p_delay.avg_ms(),
                     self.p2p_delay.peak_ms(),
                     self.p2p_delay.increases(),
