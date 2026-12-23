@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.1.0-beta.18 — 2026-12-23
+
+* **Overlay stats line tidied.** The opponent packet size (`opp N B`) is removed from the overlay — it is still
+  reported in the terminal per-minute recap and the match summary. The first stat is now labelled `ping` (`ping N ms`)
+  so it reads distinctly from the input-delay indicator next to it.
+* **Download line back on the chart.** The send-rate chart again draws a light-blue download line over its translucent
+  blue band, alongside the light-green upload line.
+
+## 0.1.0-beta.17 — 2026-12-23
+
+* **Latency-inflation detector no longer blinded by a single ping spike.** The "flat ping" gate judged flatness by the
+  match-wide spread (`max − min`), so one transient blip (e.g. 33 ms on an otherwise 13–15 ms line) could disqualify a
+  whole match and print "No clear latency inflation" even as input delay ratcheted to 741 ms. It now gates on how far
+  the average sits above the floor (`avg − min`), which a lone outlier barely moves. Unit-tested against the
+  false-negative case and a genuinely jittery line (which stays not-flat, so no new false positives). Only manifested
+  on live measured ping; a replay derives a flat RTT.
+* **Colored chips back in the chart legend**, alongside the down/up arrows and values.
+
+## 0.1.0-beta.16 — 2026-12-23
+
+* **Consistent input-delay naming, one metric qualified everywhere.** The live line, overlay and file overlay show
+  `input delay N ms` (the current value); the per-minute recap shows `input delay — floor F ms · peak P ms`; a
+  sustained change is `input delay change: +N ms → now C ms`; the summary is `input delay — avg A ms · peak P ms ·
+  N rises · M recoveries (match)`. No two readings share an ambiguous bare number.
+* **Recaps show floor + peak instead of the instantaneous value.** The floor is the quiet baseline that minute (a
+  floor creeping off ping is the inflation tell); the peak is the worst. Client-server floor is the minimum ack-offset
+  that minute; P2P floor is the minimum probe-RTT.
+* **Chart axes.** The overlay send-rate chart now has a speed axis (KB/s, labelled horizontal gridlines on a rounded
+  scale) and a time axis (labelled vertical gridlines every 60 s back from `now`), a reference grid, and a larger
+  legend with the KB/s unit restored.
+
+## 0.1.0-beta.15 — 2026-12-23
+
+* **Chart lines made distinguishable.** Download is drawn as the filled band only (the redundant edge line that merged
+  with the upload line when up ≈ down is gone), upload as the single line on top; gridlines are drawn over the fill so
+  they stay visible; the legend uses arrows instead of words and drops the inline title.
+* **Opponent/server port on the IP line** (`148.74.62.155:32019`).
+
+## 0.1.0-beta.14 — 2026-12-23
+
+* **Overlay UX overhaul for the send-rate chart.** Wider window so the opponent name and the readout no longer clip;
+  the live down/up KB/s moved off the crowded stats line into the chart legend with colored chips and current values;
+  a faint reference grid; a translucent fill under the download line.
+
 ## 0.1.0-beta.13 — 2026-12-22
 
 * **Send-rate sparkline in the overlay.** The overlay now draws a live line chart of download (blue) and upload
