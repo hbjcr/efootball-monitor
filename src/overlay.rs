@@ -148,13 +148,9 @@ pub fn lines(s: &Status) -> [String; 4] {
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
-            // Live send rates, both sides: down-arrow = what you receive (their
-            // send), up-arrow = your uploads. Shown once a second has been measured.
-            if *kbps_in > 0.0 || *kbps_out > 0.0 {
-                stats.push_str(&format!(
-                    "   \u{2193}{kbps_in:.2} \u{2191}{kbps_out:.2} KB/s"
-                ));
-            }
+            // Send rates moved to the chart legend (down/up with live values), so
+            // the stats line stays short enough not to clip.
+            let _ = (kbps_in, kbps_out);
             // Observational: opponent packet size (frame-packing proxy).
             if *opp_pkt_b > 0 {
                 stats.push_str(&format!("   opp {opp_pkt_b}B"));
@@ -223,8 +219,8 @@ mod win {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    const WIDTH: i32 = 380;
-    const HEIGHT: i32 = 244;
+    const WIDTH: i32 = 496;
+    const HEIGHT: i32 = 250;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
     const FADE_MS: u128 = 2600;
@@ -236,6 +232,8 @@ mod win {
     const CHART_MAX: usize = 240; // ~4 min of 1 Hz samples
     const DOWN_RGB: u32 = 0x60a5fa; // blue, matches the download arrow
     const UP_RGB: u32 = 0x34d399; // green, matches the upload arrow
+    const DOWN_FILL: u32 = 0x173049; // dim blue area under the download line
+    const GRID_RGB: u32 = 0x1f2a3a; // faint gridlines
 
     static HWND_: AtomicIsize = AtomicIsize::new(0);
     static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -466,6 +464,19 @@ mod win {
 
     /// Draw the send-rate sparkline: download (blue) and upload (green) KB/s over
     /// the recent history, auto-scaled, with the peak value and a small legend.
+    // Small filled color chip for the legend.
+    unsafe fn swatch(hdc: HDC, x: i32, y: i32, col: u32) {
+        let r = RECT {
+            left: x,
+            top: y,
+            right: x + 11,
+            bottom: y + 9,
+        };
+        let b = CreateSolidBrush(colorref(col));
+        FillRect(hdc, &r, b);
+        DeleteObject(b as _);
+    }
+
     unsafe fn draw_chart(hdc: HDC) {
         let hist = HIST.lock().unwrap();
         let panel = RECT {
@@ -479,18 +490,40 @@ mod win {
         DeleteObject(pbg as _);
 
         let maxv = hist.iter().map(|&(a, b)| a.max(b)).fold(2.0f32, f32::max);
+        let (cur_d, cur_u) = hist.last().copied().unwrap_or((0.0, 0.0));
+        let w = (CHART_R - CHART_L) as f32;
+        let h = (CHART_BOT - CHART_TOP) as f32;
 
+        // Faint gridlines at 0 / 50 / 100% of the current scale.
+        let grid = CreatePen(PS_SOLID as _, 1, colorref(GRID_RGB));
+        let og = SelectObject(hdc, grid as _);
+        for frac in [0.0f32, 0.5, 1.0] {
+            let y = CHART_BOT - (frac * h) as i32;
+            MoveToEx(hdc, CHART_L, y, std::ptr::null_mut());
+            LineTo(hdc, CHART_R, y);
+        }
+        SelectObject(hdc, og);
+        DeleteObject(grid as _);
+
+        // Title (left) + peak scale; legend with live values (right).
         let tiny = font(12, FW_NORMAL as i32);
         text(
             hdc,
             CHART_L,
             CHART_TOP - 16,
-            &format!("send rate — peak {maxv:.1} KB/s"),
+            &format!("send rate · peak {maxv:.1} KB/s"),
             tiny,
             0x6b7280,
         );
-        text(hdc, CHART_R - 86, CHART_TOP - 16, "down", tiny, DOWN_RGB);
-        text(hdc, CHART_R - 30, CHART_TOP - 16, "up", tiny, UP_RGB);
+        let up_lbl = format!("up {cur_u:.2}");
+        let dn_lbl = format!("down {cur_d:.2}");
+        // Right-anchored: [sw] up X.XX   [sw] down Y.YY
+        let up_x = CHART_R - 66;
+        let dn_x = up_x - 96;
+        swatch(hdc, dn_x, CHART_TOP - 15, DOWN_RGB);
+        text(hdc, dn_x + 15, CHART_TOP - 16, &dn_lbl, tiny, DOWN_RGB);
+        swatch(hdc, up_x, CHART_TOP - 15, UP_RGB);
+        text(hdc, up_x + 15, CHART_TOP - 16, &up_lbl, tiny, UP_RGB);
         DeleteObject(tiny as _);
 
         if hist.len() < 2 {
@@ -500,19 +533,43 @@ mod win {
             return;
         }
         let n = hist.len();
-        let w = (CHART_R - CHART_L) as f32;
-        let h = (CHART_BOT - CHART_TOP) as f32;
         let point = |i: usize, v: f32| POINT {
             x: CHART_L + (i as f32 / (n - 1) as f32 * w) as i32,
             y: CHART_BOT - ((v / maxv).clamp(0.0, 1.0) * h) as i32,
         };
-        for (up, col) in [(false, DOWN_RGB), (true, UP_RGB)] {
+
+        // Download as a filled area (dim blue), so it reads as a solid band even
+        // when upload rides right on top of it.
+        let mut area: Vec<POINT> = Vec::with_capacity(n + 2);
+        area.push(POINT {
+            x: CHART_L,
+            y: CHART_BOT,
+        });
+        for (i, &(d, _)) in hist.iter().enumerate() {
+            area.push(point(i, d));
+        }
+        area.push(POINT {
+            x: CHART_R,
+            y: CHART_BOT,
+        });
+        let fill = CreateSolidBrush(colorref(DOWN_FILL));
+        let nopen = GetStockObject(NULL_PEN as _);
+        let ob = SelectObject(hdc, fill as _);
+        let op = SelectObject(hdc, nopen);
+        Polygon(hdc, area.as_ptr(), area.len() as i32);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(fill as _);
+
+        // Download edge (blue) then upload (bright green) on top — the green line
+        // stays visible whether it sits above or inside the blue band.
+        for (up, col, wgt) in [(false, DOWN_RGB, 2), (true, UP_RGB, 2)] {
             let pts: Vec<POINT> = hist
                 .iter()
                 .enumerate()
                 .map(|(i, &(d, u))| point(i, if up { u } else { d }))
                 .collect();
-            let pen = CreatePen(PS_SOLID as _, 2, colorref(col));
+            let pen = CreatePen(PS_SOLID as _, wgt, colorref(col));
             let old = SelectObject(hdc, pen as _);
             Polyline(hdc, pts.as_ptr(), pts.len() as i32);
             SelectObject(hdc, old);
@@ -675,7 +732,10 @@ mod tests {
     }
 
     #[test]
-    fn match_lines_show_throughput_when_present() {
+    fn match_lines_keep_throughput_off_stats_line() {
+        // Send rates render in the chart legend now, not the text stats line, so
+        // the stats line stays short enough not to clip. Opponent packet size,
+        // which has no chart, still appears here.
         let s = Status::Match {
             p2p: true,
             provider: String::new(),
@@ -687,12 +747,14 @@ mod tests {
             lag_ms: None,
             kbps_in: 9.0,
             kbps_out: 11.0,
-            opp_pkt_b: 0,
+            opp_pkt_b: 104,
         };
-        assert_eq!(
-            lines(&s)[3],
-            "24 ms   0.0% loss   delay 24 ms   \u{2193}9.00 \u{2191}11.00 KB/s".to_string()
+        let stats = &lines(&s)[3];
+        assert!(
+            !stats.contains("KB/s"),
+            "throughput must not be on the stats line: {stats}"
         );
+        assert_eq!(stats, "24 ms   0.0% loss   delay 24 ms   opp 104B");
     }
 
     #[test]
