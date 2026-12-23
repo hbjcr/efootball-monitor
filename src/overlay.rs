@@ -148,7 +148,7 @@ pub fn lines(s: &Status) -> [String; 4] {
             // send), up-arrow = your uploads. Shown once a second has been measured.
             if *kbps_in > 0.0 || *kbps_out > 0.0 {
                 stats.push_str(&format!(
-                    "   \u{2193}{kbps_in:.0} \u{2191}{kbps_out:.0} KB/s"
+                    "   \u{2193}{kbps_in:.2} \u{2191}{kbps_out:.2} KB/s"
                 ));
             }
             // Observational: opponent packet size (frame-packing proxy).
@@ -573,7 +573,7 @@ mod tests {
         };
         assert_eq!(
             lines(&s)[3],
-            "24 ms   0.0% loss   delay 24 ms   \u{2193}9 \u{2191}11 KB/s".to_string()
+            "24 ms   0.0% loss   delay 24 ms   \u{2193}9.00 \u{2191}11.00 KB/s".to_string()
         );
     }
 

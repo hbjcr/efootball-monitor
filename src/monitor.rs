@@ -919,7 +919,7 @@ impl Monitor {
         }
         let whose = if self.info.p2p { "opp" } else { "srv" };
         format!(
-            "  ·  you {:.1} KB/s (floor {:.1}), {whose} {:.1} KB/s (floor {:.1})",
+            "  ·  you {:.2} KB/s (floor {:.2}), {whose} {:.2} KB/s (floor {:.2})",
             self.throughput.out_avg(),
             self.throughput.out_min(),
             self.throughput.in_avg(),
@@ -1119,7 +1119,7 @@ impl Monitor {
             if self.throughput.have() {
                 let whose = if i.p2p { "opponent" } else { "server" };
                 out(format!(
-                    "  {DIM}Send rate - you {:.1} KB/s avg (floor {:.1}), {whose} {:.1} KB/s avg (floor {:.1}){RESET}\n",
+                    "  {DIM}Send rate - you {:.2} KB/s avg (floor {:.2}), {whose} {:.2} KB/s avg (floor {:.2}){RESET}\n",
                     self.throughput.out_avg(),
                     self.throughput.out_min(),
                     self.throughput.in_avg(),
