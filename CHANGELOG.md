@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.13 — 2026-12-22
+
+* **Send-rate sparkline in the overlay.** The overlay now draws a live line chart of download (blue) and upload
+  (green) KB/s over the last few minutes (1 Hz samples, auto-scaled, peak value labelled), so the up/down balance
+  and trend are visible at a glance. The overlay window is taller to fit it; history resets each match.
+
 ## 0.1.0-beta.12 — 2026-12-22
 
 * **Opponent packet-size readout (P2P), live + summary.** New observational metric: the average payload size of
