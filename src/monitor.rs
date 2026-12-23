@@ -863,11 +863,10 @@ impl Monitor {
             return v;
         }
         let i = &self.info;
-        // "Flat ping" = low spread and little loss, so a rising input delay is not
-        // just a bad line. Without it the inflation signature can't be separated
-        // from ordinary congestion, so we don't claim it.
-        let ping_flat = i.samples > 0 && (i.max - i.min) <= (i.avg / 2).max(12) && i.max_loss < 2.0;
-        if !ping_flat {
+        // "Flat ping" = little loss and an average that sits close to the floor, so
+        // a rising input delay is not just a bad line. Without it the inflation
+        // signature can't be separated from ordinary congestion, so we don't claim it.
+        if !ping_looks_flat(i.min, i.avg, i.max_loss, i.samples) {
             return v;
         }
         let avg = self.delay.avg_ms();
@@ -1360,6 +1359,15 @@ fn delay_flash(delta: i64) -> crate::overlay::Flash {
     }
 }
 
+/// Whether the round-trip looks flat enough to attribute a rising input delay to
+/// inflation rather than a bad line. Judged by how far the AVERAGE sits above the
+/// floor (min) — a single transient spike barely moves the average, unlike max-min,
+/// where one outlier (e.g. a 33 ms blip on an otherwise 13-15 ms line) would wrongly
+/// disqualify the whole match. Loss must also be low.
+fn ping_looks_flat(min: i64, avg: i64, max_loss: f32, samples: i64) -> bool {
+    samples > 0 && max_loss < 2.0 && (avg - min) <= (avg / 4).max(8)
+}
+
 pub fn is_psp_msg(m: u16) -> bool {
     m & 0xfeff == 0xf088 || m == 0xe660
 }
@@ -1372,6 +1380,22 @@ pub fn is_p2p_msg(m: u16) -> bool {
 mod tests {
     use super::*;
     use crate::packet::{eth_ipv4_udp, parse, DLT_EN10MB};
+
+    #[test]
+    fn ping_flat_tolerates_a_single_spike() {
+        // Live case that caused the false negative: a 13-15 ms line with one 33 ms
+        // blip (min 13, avg 14). max-min was 20 and wrongly failed the old gate;
+        // avg-min is 1, so it is correctly flat.
+        assert!(ping_looks_flat(13, 14, 0.8, 1500));
+        // A clean but distant server: flat high ping (min 78, avg 79).
+        assert!(ping_looks_flat(78, 79, 0.4, 1500));
+        // A genuinely jittery / degrading line: average far above the floor.
+        assert!(!ping_looks_flat(20, 60, 0.0, 1500));
+        // High loss is never flat, however tight the timing.
+        assert!(!ping_looks_flat(13, 14, 5.0, 1500));
+        // No samples yet: not flat.
+        assert!(!ping_looks_flat(0, 0, 0.0, 0));
+    }
 
     fn mon(tag: &str) -> Monitor {
         let dir = std::env::temp_dir().join(format!("efm-test-{}-{tag}", std::process::id()));
