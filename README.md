@@ -351,38 +351,84 @@ logs keep working. They are blank when the metric could not be decoded.
 `--hook` runs a command of yours every time the monitor detects an event, so you can log matches to a database, ship
 them to Logstash/Elasticsearch, raise a notification, or trigger anything else. Repeat `--hook` to run more than one.
 
-The event is passed two ways, so use whichever suits your script:
+#### Which events fire
 
-- **stdin** — a one-line JSON object (great for `curl --data-binary @-`, `jq`, a log file).
-- **environment variables** — each field as `EFM_<FIELD>` in upper case (`$EFM_EVENT`, `$EFM_DELTA_MS`, …).
+| `event` | when it fires | fields (besides the common ones below) |
+|---|---|---|
+| `match_start` | a match is detected | `initial_ping_ms` |
+| `delay_change` | the input delay (P2P) or clock drift (C-S) makes a sustained step | `metric` (`clock_drift` or `input_delay`), `delta_ms` (signed), `current_ms`, `context` (C-S only: which clock moved and whether during a pause, at a sync window, or in open play) |
+| `sync_window` | the stream paused then caught up (engine resync) | `pause_ms` |
+| `loss_change` | packet loss moved by more than 4 points | `loss_pct`, `prev_pct` |
+| `ping_spike` | ping crossed `--max-ping` | `ping_ms` |
+| `signature` | a network-manipulation signature was detected | `kind`, `message` |
+| `match_end` | the match ended (≥ 60 s) | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
+
+Every event also carries: `event`, `time` (HH:MM:SS), `t_us` (capture time in microseconds), `mode`
+(`client-server` or `peer-peer`), `remote` (server/opponent IP) and `port`.
+
+#### How the event reaches your command
+
+Two ways, so use whichever suits the script:
+
+- **stdin** — one JSON object on a single line. A full `delay_change` looks like:
+
+  ```json
+  {"event":"delay_change","time":"01:19:03","t_us":1798013551000000,"mode":"client-server","remote":"34.102.84.244","port":5735,"metric":"clock_drift","delta_ms":296,"current_ms":722,"context":"server clock moved, during a pause"}
+  ```
+
+- **environment variables** — every field as `EFM_<FIELD>` in upper case: `$EFM_EVENT`, `$EFM_METRIC`,
+  `$EFM_DELTA_MS`, `$EFM_CURRENT_MS`, `$EFM_REMOTE`, and so on.
+
+#### Capturing one specific event
+
+Hooks receive *all* events; your command decides what to act on. Filter by the `event` field — by env var for a
+quick test, or with `jq` on the JSON:
 
 ```sh
-# append every event to a JSON-lines file
+# env var: only react to clock-drift / input-delay steps
+efootball-monitor --hook '[ "$EFM_EVENT" = delay_change ] && echo "delay $EFM_DELTA_MS ms -> $EFM_CURRENT_MS ms"'
+
+# jq: keep only the signature events, drop the rest (note the double quotes)
+efootball-monitor --hook 'jq -ec "select(.event==\"signature\")"'
+```
+
+#### Doing something with it
+
+These are tested, copy-pasteable (bash/zsh; `jq` examples need [jq](https://jqlang.github.io/jq/)):
+
+```sh
+# 1. Print every event to the console as a compact line (jq). Outer "double",
+#    inner 'single' quotes keep it simple:
+efootball-monitor --hook "jq -rc '[.time,.event,.metric,.delta_ms]'"
+#   -> ["01:05:48","delay_change","clock_drift",37]
+
+# 2. Print only the delay steps, plain shell, no jq:
+efootball-monitor --hook 'test "$EFM_EVENT" = delay_change && printf "%s  drift %+d ms (now %s)\n" "$EFM_TIME" "$EFM_DELTA_MS" "$EFM_CURRENT_MS"'
+#   -> 01:19:03  drift +296 ms (now 722)
+
+# 3. Append every event to a JSON-lines file for later analysis:
 efootball-monitor --hook 'cat >> ~/efootball-events.jsonl'
 
-# ship to Logstash's HTTP input
+# 4. Ship to Logstash's HTTP input:
 efootball-monitor --hook 'curl -s -H "Content-Type: application/json" localhost:9600 --data-binary @-'
 
-# desktop beep only when clock drift jumps up
+# 5. Desktop notification only when drift jumps up:
 efootball-monitor --hook '[ "$EFM_EVENT" = delay_change ] && [ "$EFM_DELTA_MS" -gt 0 ] && notify-send "drift +$EFM_DELTA_MS ms"'
 ```
 
-Every event carries `event`, `time`, `t_us` (capture microseconds), `mode` (`client-server`/`peer-peer`), `remote`
-and `port`. The event-specific fields:
+A hook that prints goes straight to your console, so its lines interleave with the live status line — fine for a
+glance, but pipe to a file (example 3) for clean logs.
 
-| `event` | fields |
-|---|---|
-| `match_start` | `initial_ping_ms` |
-| `delay_change` | `metric` (`clock_drift` or `input_delay`), `delta_ms`, `current_ms`, `context` (client-server: which clock moved and when) |
-| `sync_window` | `pause_ms` |
-| `loss_change` | `loss_pct`, `prev_pct` |
-| `ping_spike` | `ping_ms` |
-| `signature` | `kind`, `message` |
-| `match_end` | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
+On Windows the command runs under `cmd /C`, so use its syntax (e.g. `%EFM_EVENT%` for env vars, or pipe the JSON
+stdin to PowerShell).
 
 Hooks run on a background thread with a small queue, so a slow or stuck command never blocks packet capture; if the
 queue fills up, events are dropped (and the count is noted at match end). `--hook` works with `replay` too, which is
-the easy way to develop and test one against a recorded capture.
+the easy way to develop and test one against a recorded capture:
+
+```sh
+efootball-monitor replay session.pcap --hook 'jq -rc "[.time,.event,.metric,.delta_ms]"'
+```
 
 ## Recording and sharing a session
 

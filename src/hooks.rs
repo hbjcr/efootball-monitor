@@ -152,9 +152,10 @@ fn run_job(cmd: &str, job: &Job) {
     for (k, v) in &job.env {
         c.env(k, v);
     }
-    c.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    // Inherit stdout/stderr so a hook that prints (echo, jq, printf) shows on the
+    // console; its output may interleave with the live status line, so pipe to a
+    // file for clean logs. stdin carries the event JSON.
+    c.stdin(Stdio::piped());
     match c.spawn() {
         Ok(mut child) => {
             if let Some(mut si) = child.stdin.take() {
