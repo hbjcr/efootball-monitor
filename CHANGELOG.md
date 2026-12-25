@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0-beta.2 — unreleased
+## 0.2.0-beta.2 — 2026-12-25
 
 * **New: event hooks (`--hook`).** Run any command when the monitor detects an event — log to a database, push to
   Logstash/Elasticsearch, fire a desktop notification, trigger your own script. The event is handed to the command as a
