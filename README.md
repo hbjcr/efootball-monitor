@@ -248,6 +248,7 @@ Options:
 | `--max-ping <MS>` | `120` | matches at or above this ping are flagged `FAR` |
 | `--no-show-ip` | IPs shown | hide IP addresses and ports (e.g. when streaming) |
 | `--no-sound` | beeps on | don't beep when the input delay or clock drift increases |
+| `--hook <CMD>` | off | run a command on each event (repeatable); see [Hooks](#running-a-command-on-each-event-hook) |
 | `--ascii` | off | plain characters, if the ping graph shows up as boxes in an old console |
 
 The overlay window (Windows) is on by default: drag it to move it, right-click to hide it until the next match.
@@ -344,6 +345,44 @@ One line per match longer than 90 s:
 The two `MaxInputDelay` columns are the input-delay peak in peer-to-peer and the clock-drift peak in client-server, in
 engine "slots" (one ~18.5 ms packet interval, client-server only) and in ms. The column names are unchanged so existing
 logs keep working. They are blank when the metric could not be decoded.
+
+### Running a command on each event (`--hook`)
+
+`--hook` runs a command of yours every time the monitor detects an event, so you can log matches to a database, ship
+them to Logstash/Elasticsearch, raise a notification, or trigger anything else. Repeat `--hook` to run more than one.
+
+The event is passed two ways, so use whichever suits your script:
+
+- **stdin** — a one-line JSON object (great for `curl --data-binary @-`, `jq`, a log file).
+- **environment variables** — each field as `EFM_<FIELD>` in upper case (`$EFM_EVENT`, `$EFM_DELTA_MS`, …).
+
+```sh
+# append every event to a JSON-lines file
+efootball-monitor --hook 'cat >> ~/efootball-events.jsonl'
+
+# ship to Logstash's HTTP input
+efootball-monitor --hook 'curl -s -H "Content-Type: application/json" localhost:9600 --data-binary @-'
+
+# desktop beep only when clock drift jumps up
+efootball-monitor --hook '[ "$EFM_EVENT" = delay_change ] && [ "$EFM_DELTA_MS" -gt 0 ] && notify-send "drift +$EFM_DELTA_MS ms"'
+```
+
+Every event carries `event`, `time`, `t_us` (capture microseconds), `mode` (`client-server`/`peer-peer`), `remote`
+and `port`. The event-specific fields:
+
+| `event` | fields |
+|---|---|
+| `match_start` | `initial_ping_ms` |
+| `delay_change` | `metric` (`clock_drift` or `input_delay`), `delta_ms`, `current_ms`, `context` (client-server: which clock moved and when) |
+| `sync_window` | `pause_ms` |
+| `loss_change` | `loss_pct`, `prev_pct` |
+| `ping_spike` | `ping_ms` |
+| `signature` | `kind`, `message` |
+| `match_end` | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
+
+Hooks run on a background thread with a small queue, so a slow or stuck command never blocks packet capture; if the
+queue fills up, events are dropped (and the count is noted at match end). `--hook` works with `replay` too, which is
+the easy way to develop and test one against a recorded capture.
 
 ## Recording and sharing a session
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0-beta.2 — unreleased
+
+* **New: event hooks (`--hook`).** Run any command when the monitor detects an event — log to a database, push to
+  Logstash/Elasticsearch, fire a desktop notification, trigger your own script. The event is handed to the command as a
+  one-line JSON object on **stdin** and as **`EFM_*` environment variables**, so both `curl --data-binary @-` and
+  `$EFM_DELTA_MS` work. Repeat `--hook` to run several commands. Example:
+  `--hook 'curl -s localhost:9600 --data-binary @-'`.
+  * Events: `match_start`, `delay_change` (clock drift or input delay, with `delta_ms`/`current_ms` and, in
+    client-server, which clock moved and when), `sync_window`, `loss_change`, `ping_spike`, `signature`, `match_end`.
+    Every event also carries `event`, `time`, `t_us`, `mode`, `remote`, `port`.
+  * Hooks run on a background thread with a bounded queue, so a slow or stuck hook never blocks packet capture; if the
+    queue fills, events are dropped and counted (reported at match end) rather than stalling capture.
+  * Works live and in `replay`, so you can develop a hook against a recorded capture. Passive as ever — it reads the
+    monitor's own events and runs a local command; it never touches the game or the network.
+
 ## 0.2.0-beta.1 — 2026-12-25
 
 * **Correction: client-server "input delay" is now called "clock drift".** The number itself is unchanged, but it was

@@ -11,6 +11,7 @@ mod cloud_ranges;
 mod delay;
 mod echo;
 mod geo;
+mod hooks;
 mod jitter;
 mod monitor;
 mod overlay;
@@ -68,6 +69,11 @@ struct DisplayArgs {
     /// Don't play a sound (terminal bell) when the input delay or clock drift increases
     #[arg(long, global = true)]
     no_sound: bool,
+    /// Run a command on each event (repeatable). The event is sent as a one-line
+    /// JSON object on the command's stdin and as EFM_* environment variables.
+    /// Example: --hook 'curl -s localhost:9600 --data-binary @-'
+    #[arg(long, global = true, value_name = "CMD")]
+    hook: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -247,6 +253,7 @@ fn main() -> Result<()> {
                 geo: open_geo(geo_dir),
                 max_ping: cli.display.max_ping,
                 show_ip: !cli.display.no_show_ip,
+                hook: cli.display.hook.clone(),
                 overlay: if overlay {
                     overlay::Overlay::start()
                 } else {
@@ -363,6 +370,7 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
         max_ping: display.max_ping,
         show_ip: !display.no_show_ip,
         sound: !display.no_sound,
+        hook: display.hook.clone(),
     };
     let mut mon = Monitor::new(cfg, local_ips, geo, speed);
     if !args.no_overlay {
