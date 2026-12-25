@@ -43,6 +43,11 @@ the best moment of the match. A step means one side's clock paused and the other
   is one line, not a stream of them. (It fires on a reversal of ~30 ms or once the value settles.)
 - Quantised to slots, so it moves in ~18–19 ms steps.
 - Reported only while the decoded sequence advances at the expected rate; otherwise it is hidden rather than guessed.
+- The overlay shows **both send clocks** (`clocks  you +N ms   server +M ms`): each side's slip from the fixed rate since
+  kickoff. A steady clock stays near 0; a paused one reads positive. The gap between them is the drift.
+- Each change line is labelled with **which clock moved** (compared with the previous step) and **what was happening** —
+  during a pause, at a sync window, or in open play. These are observations of timing, not statements of cause: a step in
+  open play with nothing near it is the one to look at, but the tool does not claim to know who caused it.
 
 **What it does not show.** It is not a measurement of when your inputs reach the server or are applied. Versions up to
 0.1.0 called it "input delay", on the reading that one of the counters was the server's acknowledgement of your uploads.

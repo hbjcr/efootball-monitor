@@ -141,7 +141,10 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line: `ping N ms`, packet loss, `input delay N ms` (peer-to-peer) or `clock drift N ms` (client-server), and `lag X.Xs` when accumulated lag is being tracked;
+- a stats line: `ping N ms`, packet loss, `input delay N ms` (peer-to-peer) or `clock drift N ms` (client-server);
+- in client-server, a **clocks** line — `clocks  you +N ms   server +M ms` — showing each side's send-clock slip side by
+  side, so you can watch which one moves; the gap between them is the drift;
+and `lag X.Xs` when accumulated lag is being tracked;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
@@ -157,7 +160,7 @@ The chart history resets at the start of each match.
   Client-server (you and your opponent both play through this server)
   Server:   Los Angeles, USA (Google Cloud us-west2)  34.102.84.244:5735
   Ping:     33 ms   GOOD
-  ! 01:06 clock drift change: +296 ms → now 296 ms
+  ! 01:06 clock drift change: +296 ms → now 296 ms  (your clock moved, during a pause)
   01:07  clock drift — floor 167 ms · peak 296 ms  ·  input echo ~13 ms (max 15)  ·  jitter ±1.3 ms  ·  you 6.98 KB/s (floor 5.95), srv 6.58 KB/s (floor 5.29)
   ! 01:08 signature: Clock drift - ping flat (~14 ms avg) but the server's clock and yours moved apart, sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Cause and effect on play not known
   ! 01:15 sync window - engine resync (stream paused ~72 ms, then caught up)
@@ -291,7 +294,8 @@ sits close to ping.
 
 You and the server each send one numbered packet per tick. **Clock drift** is how far the two have moved apart since the
 best moment of the match, printed in the same three forms (`clock drift — floor F ms · peak P ms`, and so on). It moves
-in ~18–19 ms steps.
+in ~18–19 ms steps. The overlay shows the two clocks side by side (`clocks  you +N ms   server +M ms`), and each change
+line says which clock moved and whether it happened during a pause, at a sync window, or in open play.
 
 It is **not** the time your inputs take to register. Up to version 0.1.0 it was labelled "input delay", based on a
 misread field; see [docs/DETECTION.md](docs/DETECTION.md#client-server-clock-drift). Whether drift is felt in the game

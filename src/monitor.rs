@@ -171,6 +171,13 @@ pub struct Monitor {
     /// quick reconnect to the same opponent (a disconnect/void attempt).
     last_end_stream_ts: Micros,
     last_end_ip: String,
+    /// Last times a control block (pause/subs, a >218 B game packet) and an engine
+    /// sync window were seen, so a drift step can be labelled by what was happening.
+    last_ctrl_ts: Micros,
+    last_sync_ts: Micros,
+    /// Both clocks' slip at the previous drift step, to say which one moved.
+    prev_cli_slip: i64,
+    prev_srv_slip: i64,
     match_count: u32,
     /// Recent latency samples for the live graph.
     graph: Vec<i64>,
@@ -220,6 +227,10 @@ impl Monitor {
             last_psp: 0,
             last_end_stream_ts: 0,
             last_end_ip: String::new(),
+            last_ctrl_ts: 0,
+            last_sync_ts: 0,
+            prev_cli_slip: 0,
+            prev_srv_slip: 0,
             match_count: 1,
             graph: Vec::new(),
             recap: Vec::new(),
@@ -312,6 +323,16 @@ impl Monitor {
                 } else {
                     0
                 },
+                clk_cli_ms: if i.p2p {
+                    None
+                } else {
+                    self.delay.client_slip_ms()
+                },
+                clk_srv_ms: if i.p2p {
+                    None
+                } else {
+                    self.delay.server_slip_ms()
+                },
             });
         }
         if self.cfg.overlay_file.is_none() {
@@ -397,6 +418,11 @@ impl Monitor {
         // udp_len already includes the 8-byte UDP header; add the IPv4 header so
         // this approximates what a bandwidth limiter actually caps (wire bytes).
         let wire = udp_len as u64 + 20;
+        // A game packet larger than in-play size is a control block (pause,
+        // substitutions, halftime); remember when, to label drift steps.
+        if udp_len > 218 {
+            self.last_ctrl_ts = ts;
+        }
         if self.is_local(src) {
             self.throughput.add_out(wire, ts);
         } else {
@@ -814,16 +840,19 @@ impl Monitor {
     /// permanent recap line once per minute of match time. Packet-driven, so it
     /// also works in replay (where there is no active latency probe).
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
-        self.delay.on_download(d);
+        self.delay.on_download(d, ts);
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
         }
         if !self.delay.valid() {
             return;
         }
-        // Surface each sustained change in the clock drift as it happens.
+        // Surface each sustained change in the clock drift as it happens, labelled
+        // with which clock moved and what was happening (a pause, a sync, or open
+        // play — an unexplained step in open play is the one worth a closer look).
         if let Some((cur, delta)) = self.delay.check_jump(ts) {
-            out(self.delay_change_line(ts, cur, delta));
+            let ctx = self.drift_context(ts, delta);
+            out(self.delay_change_line(ts, cur, delta, &ctx));
             self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
         }
         if self.delay_recap_start == 0 {
@@ -858,7 +887,7 @@ impl Monitor {
 
     /// A live input-delay (P2P) or clock-drift (C-S) change line: increased or recovered, with the current total.
     /// Rings the terminal bell on an increase when sound is enabled.
-    fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64) -> String {
+    fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64, ctx: &str) -> String {
         let sign = if delta > 0 { "+" } else { "−" };
         let bell = if delta > 0 && self.cfg.sound {
             "\x07"
@@ -866,11 +895,40 @@ impl Monitor {
             ""
         };
         format!(
-            "{bell}  {YELLOW}!{RESET} {} {} change: {sign}{} ms → now {cur} ms\n",
+            "{bell}  {YELLOW}!{RESET} {} {} change: {sign}{} ms → now {cur} ms{ctx}\n",
             fmt_hm(ts),
             crate::overlay::delay_label(self.info.p2p),
             delta.abs(),
         )
+    }
+
+    /// A clause for a client-server drift step: which send clock moved (compared
+    /// with the last step) and what was happening at the time. Empty if the slips
+    /// are not measured yet. Observational — it never asserts a cause.
+    fn drift_context(&mut self, ts: Micros, delta: i64) -> String {
+        let (Some(cli), Some(srv)) = (self.delay.client_slip_ms(), self.delay.server_slip_ms())
+        else {
+            return String::new();
+        };
+        let dcli = (cli - self.prev_cli_slip).abs();
+        let dsrv = (srv - self.prev_srv_slip).abs();
+        self.prev_cli_slip = cli;
+        self.prev_srv_slip = srv;
+        let _ = delta;
+        let whose = if dsrv >= dcli {
+            "server clock moved"
+        } else {
+            "your clock moved"
+        };
+        let near = |ev: Micros| ev != 0 && ts >= ev && ts - ev <= 3_000_000;
+        let when = if near(self.last_ctrl_ts) {
+            "during a pause"
+        } else if near(self.last_sync_ts) {
+            "at a sync window"
+        } else {
+            "in open play"
+        };
+        format!("  ({whose}, {when})")
     }
 
     /// Named signatures on the client-server leg. You see the Konami relay's fixed
@@ -930,6 +988,7 @@ impl Monitor {
     /// long the stream paused before the catch-up burst.
     fn note_sync(&mut self, ts: Micros, pause_ms: u32) {
         self.sync_events += 1;
+        self.last_sync_ts = ts;
         out(format!(
             "  {YELLOW}!{RESET} {} sync window - engine resync (stream paused ~{pause_ms} ms, then caught up)\n",
             fmt_hm(ts)
@@ -1023,7 +1082,7 @@ impl Monitor {
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
-            out(self.delay_change_line(ts, cur, delta));
+            out(self.delay_change_line(ts, cur, delta, ""));
             self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
         }
         if let Some(pause_ms) = self.jitter.on_in(ts) {

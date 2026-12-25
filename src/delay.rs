@@ -201,6 +201,41 @@ pub struct DelayTracker {
     exc: Excursion,
     n_increases: u32,
     n_decreases: u32,
+    // Each send clock's slip vs the fixed ~54 pkt/s rate since its first packet,
+    // smoothed (ms). The difference of the two is the drift; shown side by side so
+    // you can see which clock moved. up = your client, dn = the server.
+    up_phase: Phase,
+    dn_phase: Phase,
+}
+
+/// Tracks how far one side's packet clock has slipped behind the nominal rate
+/// since its first packet, as a smoothed millisecond value. A clock that pauses
+/// slips positive; a steady clock stays near zero.
+#[derive(Default)]
+struct Phase {
+    anchor: Option<(Micros, i64)>,
+    ema: f64,
+    have: bool,
+}
+
+impl Phase {
+    fn push(&mut self, ts: Micros, seq: i64) {
+        match self.anchor {
+            None => self.anchor = Some((ts, seq)),
+            Some((t0, s0)) => {
+                let slip = (ts - t0) as f64 / 1000.0 - (seq - s0) as f64 * SLOT_MS;
+                if self.have {
+                    self.ema += 0.02 * (slip - self.ema);
+                } else {
+                    self.ema = slip;
+                    self.have = true;
+                }
+            }
+        }
+    }
+    fn ms(&self) -> Option<i64> {
+        self.have.then(|| self.ema.round() as i64)
+    }
 }
 
 impl Default for DelayTracker {
@@ -234,6 +269,8 @@ impl DelayTracker {
             exc: Excursion::new(),
             n_increases: 0,
             n_decreases: 0,
+            up_phase: Phase::default(),
+            dn_phase: Phase::default(),
         }
     }
 
@@ -251,6 +288,20 @@ impl DelayTracker {
     }
     pub fn decreases(&self) -> u32 {
         self.n_decreases
+    }
+    /// Your client's send-clock slip in ms (how far it has fallen behind the fixed
+    /// rate since kickoff), or `None` before it is measured. The server's value is
+    /// `server_slip_ms`; the gap between them is the clock drift.
+    pub fn client_slip_ms(&self) -> Option<i64> {
+        (self.state == State::Valid)
+            .then(|| self.up_phase.ms())
+            .flatten()
+    }
+    /// The server's send-clock slip in ms (see `client_slip_ms`).
+    pub fn server_slip_ms(&self) -> Option<i64> {
+        (self.state == State::Valid)
+            .then(|| self.dn_phase.ms())
+            .flatten()
     }
 
     /// Returns `Some((level_ms, signed_delta_ms))` when a delay excursion completes
@@ -315,6 +366,7 @@ impl DelayTracker {
             return;
         };
         let seq = self.up.push(raw);
+        self.up_phase.push(ts, seq);
         self.up_seq = Some(seq);
         self.up_samples += 1;
         if self.up_first.is_none() {
@@ -324,7 +376,7 @@ impl DelayTracker {
     }
 
     /// A server -> local game packet: update the server's clock and the offset.
-    pub fn on_download(&mut self, payload: &[u8]) {
+    pub fn on_download(&mut self, payload: &[u8], ts: Micros) {
         if self.state == State::Disabled {
             return;
         }
@@ -332,6 +384,7 @@ impl DelayTracker {
             return;
         };
         let srv = self.dn.push(raw);
+        self.dn_phase.push(ts, srv);
         self.dn_samples += 1;
         let Some(up) = self.up_seq else { return };
 
@@ -466,7 +519,7 @@ mod tests {
         for k in 0..300u16 {
             ts += 18_518;
             d.on_upload(&up(base + k), ts);
-            d.on_download(&dn(base + k - 1000));
+            d.on_download(&dn(base + k - 1000), ts);
         }
         assert!(d.valid(), "tracker should validate at the correct rate");
         assert_eq!(d.cur_slots(), 0);
@@ -479,10 +532,11 @@ mod tests {
         for k in 1..=40u16 {
             ts += 18_518;
             d.on_upload(&up(last_seq + k), ts);
-            d.on_download(&dn(frozen_ack));
+            d.on_download(&dn(frozen_ack), ts);
         }
         for _ in 0..SMOOTH * 2 {
-            d.on_download(&dn(frozen_ack));
+            ts += 18_518;
+            d.on_download(&dn(frozen_ack), ts);
         }
         assert_eq!(
             d.cur_slots(),
@@ -562,7 +616,7 @@ mod tests {
         let mut ts = 0i64;
         let base = 10_000u16;
         let pump = |d: &mut DelayTracker, ack: u16, ts: i64| {
-            d.on_download(&dn(ack));
+            d.on_download(&dn(ack), ts);
             d.check_jump(ts)
         };
         for k in 0..300u16 {
@@ -602,7 +656,7 @@ mod tests {
         for k in 0..300u16 {
             ts += 18_518;
             d.on_upload(&up(10_000 + k / 100), ts); // barely advances
-            d.on_download(&dn(9_000));
+            d.on_download(&dn(9_000), ts);
         }
         assert!(!d.valid(), "implausible rate must disable the tracker");
     }
@@ -618,7 +672,7 @@ mod tests {
             let seq = (65_300 + k) as u16;
             let ack = (65_300 + k).wrapping_sub(1000) as u16;
             d.on_upload(&up(seq), ts);
-            d.on_download(&dn(ack));
+            d.on_download(&dn(ack), ts);
         }
         assert!(d.valid());
         assert_eq!(
@@ -633,7 +687,7 @@ mod tests {
         let mut d = DelayTracker::new();
         d.reset(false);
         d.on_upload(&[0u8; 10], 1000); // too short for bytes 20..22
-        d.on_download(&[0u8; 10]); // too short for bytes 19..21
+        d.on_download(&[0u8; 10], 1000); // too short for bytes 19..21
         assert!(!d.valid(), "no decodable samples => never validates");
         assert_eq!(d.cur_slots(), 0);
     }
@@ -651,12 +705,12 @@ mod tests {
             ts += 18_518;
             d.on_upload(&up(base + k), ts);
             let lead = if k % 200 == 199 { 1000 } else { 1030 };
-            d.on_download(&dn(base + k - lead));
+            d.on_download(&dn(base + k - lead), ts);
         }
         for k in 600..660u16 {
             ts += 18_518;
             d.on_upload(&up(base + k), ts);
-            d.on_download(&dn(base + k - 1030));
+            d.on_download(&dn(base + k - 1030), ts);
         }
         assert!(
             d.cur_slots() <= 2,

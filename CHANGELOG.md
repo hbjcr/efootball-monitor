@@ -11,6 +11,10 @@
   * Peer-to-peer input delay is a real round-trip measurement and is **not** affected.
   * The `matchlogs.csv` column names are unchanged, so existing logs keep working.
   * If you quoted a client-server input delay from 0.1.0 or a beta in a report, please correct it.
+* **Both send clocks shown side by side (client-server).** The overlay gains a `clocks  you +N ms   server +M ms` line,
+  and each `clock drift change` line now says which clock moved and what was happening — `(server clock moved, at a sync
+  window)`, `(your clock moved, during a pause)`, or `in open play`. A step in open play with no pause or sync near it is
+  the kind worth a closer look. Observational: it reports which clock moved, never why.
 * **New: input echo (client-server, experimental).** Measures how long the server takes to return your own inputs. The
   relay's packets grow and shrink with your uploads a fixed short time after you send them, so the lag can be read from
   packet sizes alone, without decoding the encrypted payload. Shown in the per-minute recap (`input echo ~N ms`) and
