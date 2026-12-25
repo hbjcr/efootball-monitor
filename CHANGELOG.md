@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0-beta.1 — unreleased
+## 0.2.0-beta.1 — 2026-12-25
 
 * **Correction: client-server "input delay" is now called "clock drift".** The number itself is unchanged, but it was
   misnamed. It relied on a field we read as the server acknowledging your uploads. In two full matches (about 146,000
