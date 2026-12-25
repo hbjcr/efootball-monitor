@@ -9,6 +9,7 @@ mod capture_file;
 mod cloud;
 mod cloud_ranges;
 mod delay;
+mod echo;
 mod geo;
 mod jitter;
 mod monitor;
@@ -64,7 +65,7 @@ struct DisplayArgs {
     /// Plain ASCII output, for old consoles that show the ping graph as boxes
     #[arg(long, global = true)]
     ascii: bool,
-    /// Don't play a sound (terminal bell) when the input delay increases
+    /// Don't play a sound (terminal bell) when the input delay or clock drift increases
     #[arg(long, global = true)]
     no_sound: bool,
 }

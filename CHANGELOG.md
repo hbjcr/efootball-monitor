@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.0-beta.1 — 2026-12-25
+
+* **Correction: client-server "input delay" is now called "clock drift".** The number itself is unchanged, but it was
+  misnamed. It relied on a field we read as the server acknowledging your uploads. In two full matches (about 146,000
+  packets each way) that field only ever repeated the server's own packet counter plus a constant. What the number
+  really shows is how far the server's clock and yours moved apart, not how late your inputs were applied.
+  * The **"Latency inflation" signature is now "Clock drift"** and no longer calls itself a download-throttle footprint.
+    It fires under the same conditions as before, and states only what was measured.
+  * Peer-to-peer input delay is a real round-trip measurement and is **not** affected.
+  * The `matchlogs.csv` column names are unchanged, so existing logs keep working.
+  * If you quoted a client-server input delay from 0.1.0 or a beta in a report, please correct it.
+* **Both send clocks shown side by side (client-server).** The overlay gains a `clocks  you +N ms   server +M ms` line,
+  and each `clock drift change` line now says which clock moved and what was happening — `(server clock moved, at a sync
+  window)`, `(your clock moved, during a pause)`, or `in open play`. A step in open play with no pause or sync near it is
+  the kind worth a closer look. Observational: it reports which clock moved, never why.
+* **New: input echo (client-server, experimental).** Measures how long the server takes to return your own inputs. The
+  relay's packets grow and shrink with your uploads a fixed short time after you send them, so the lag can be read from
+  packet sizes alone, without decoding the encrypted payload. Shown in the per-minute recap (`input echo ~N ms`) and
+  in the match summary. It includes the network round trip and is accurate to about one packet slot (~18.5 ms).
+  * It is a direct look at your inputs, which clock drift is not.
+  * It is a measurement, not a signature: nothing is flagged from it. A low echo does not prove the match felt
+    responsive, because it cannot show when an input takes effect in the game or appears on screen.
+  * Checked on three real matches, with delays injected into a real capture, and with deliberately mismatched streams
+    as a negative control. In the match whose clock drift reached 741 ms, the echo stayed at ~12 ms throughout.
+
 ## 0.1.0 — 2026-12-23
 
 First production release. Finalizes the `0.1.0-beta` series below into a stable build. What it does:

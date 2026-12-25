@@ -36,7 +36,7 @@ pub struct Config {
     pub max_ping: i64,
     /// Print IP addresses and ports (hidden by default, e.g. for streamers).
     pub show_ip: bool,
-    /// Ring the terminal bell when the input delay increases (live play).
+    /// Ring the terminal bell when the input delay or clock drift increases (live play).
     pub sound: bool,
 }
 
@@ -171,6 +171,13 @@ pub struct Monitor {
     /// quick reconnect to the same opponent (a disconnect/void attempt).
     last_end_stream_ts: Micros,
     last_end_ip: String,
+    /// Last times a control block (pause/subs, a >218 B game packet) and an engine
+    /// sync window were seen, so a drift step can be labelled by what was happening.
+    last_ctrl_ts: Micros,
+    last_sync_ts: Micros,
+    /// Both clocks' slip at the previous drift step, to say which one moved.
+    prev_cli_slip: i64,
+    prev_srv_slip: i64,
     match_count: u32,
     /// Recent latency samples for the live graph.
     graph: Vec<i64>,
@@ -183,9 +190,11 @@ pub struct Monitor {
     probe_ticks: u32,
     /// Current time: the last packet timestamp or tick, whichever is later.
     now: Micros,
-    /// Experimental: one-sided input-delay accumulation (client-server only).
+    /// Experimental: how far the server's clock and ours moved apart (client-server only).
     delay: crate::delay::DelayTracker,
-    /// Start of the current input-delay recap period (match time).
+    /// Experimental: how fast the relay echoes our inputs (client-server only).
+    echo: crate::echo::EchoTracker,
+    /// Start of the current clock-drift recap period (match time).
     delay_recap_start: Micros,
     /// Experimental: input delay and stream manipulation (peer-to-peer only).
     p2p_delay: crate::p2p_delay::P2pDelay,
@@ -218,6 +227,10 @@ impl Monitor {
             last_psp: 0,
             last_end_stream_ts: 0,
             last_end_ip: String::new(),
+            last_ctrl_ts: 0,
+            last_sync_ts: 0,
+            prev_cli_slip: 0,
+            prev_srv_slip: 0,
             match_count: 1,
             graph: Vec::new(),
             recap: Vec::new(),
@@ -227,6 +240,7 @@ impl Monitor {
             probe_ticks: 0,
             now: 0,
             delay: crate::delay::DelayTracker::new(),
+            echo: crate::echo::EchoTracker::new(),
             delay_recap_start: 0,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
@@ -262,7 +276,7 @@ impl Monitor {
         }
     }
 
-    /// Experimental input delay in ms for the overlay: added delay (client-server)
+    /// Experimental reading in ms for the overlay: clock drift (client-server)
     /// or probe round-trip net of the opponent's hold (peer-to-peer).
     fn overlay_delay_ms(&self) -> Option<i64> {
         if self.info.p2p {
@@ -309,13 +323,23 @@ impl Monitor {
                 } else {
                     0
                 },
+                clk_cli_ms: if i.p2p {
+                    None
+                } else {
+                    self.delay.client_slip_ms()
+                },
+                clk_srv_ms: if i.p2p {
+                    None
+                } else {
+                    self.delay.server_slip_ms()
+                },
             });
         }
         if self.cfg.overlay_file.is_none() {
             return;
         }
         let delay_txt = match self.overlay_delay_ms() {
-            Some(ms) => format!(" input delay {ms}ms"),
+            Some(ms) => format!(" {} {ms}ms", crate::overlay::delay_label(i.p2p)),
             None => String::new(),
         };
         let elapsed = (self.now - i.start) / 1_000_000;
@@ -354,13 +378,17 @@ impl Monitor {
         if is_psp_msg(msg) {
             self.last_psp = ts;
             self.psp_handler(&src, p.sport, &dst, p.dport, p.payload, ts);
+            // Uses the packet's real length, so truncated captures work too.
+            if msg == 0xf188 && self.psp.active && !self.is_local(&src) {
+                self.echo.on_download(p.udp_len, ts);
+            }
             is_game = true;
         } else if is_p2p_msg(msg) {
             self.last_p2p = ts;
             self.p2p_handler(&src, p.sport, &dst, p.dport, p.payload, ts);
             is_game = true;
         }
-        // Upload game data carries the client sequence for the input-delay metric.
+        // Upload game data carries the client sequence for the clock-drift metric.
         // Its message type varies per match, so it is matched by flow (local ->
         // the current relay server) rather than by type. This is how the C-S
         // outbound stream is recognised, so it must count toward the send rate too.
@@ -370,6 +398,7 @@ impl Monitor {
             && p.dport == self.info.port
         {
             self.delay.on_upload(p.payload, ts);
+            self.echo.on_upload(p.udp_len, ts);
             is_game = true;
         }
         // Account each game packet's wire bytes exactly once (the flag dedups a
@@ -389,6 +418,11 @@ impl Monitor {
         // udp_len already includes the 8-byte UDP header; add the IPv4 header so
         // this approximates what a bandwidth limiter actually caps (wire bytes).
         let wire = udp_len as u64 + 20;
+        // A game packet larger than in-play size is a control block (pause,
+        // substitutions, halftime); remember when, to label drift steps.
+        if udp_len > 218 {
+            self.last_ctrl_ts = ts;
+        }
         if self.is_local(src) {
             self.throughput.add_out(wire, ts);
         } else {
@@ -601,6 +635,7 @@ impl Monitor {
     ) {
         if !self.info.active {
             self.delay.reset(p2p);
+            self.echo = crate::echo::EchoTracker::new();
             self.delay_recap_start = 0;
             self.p2p_delay.reset(p2p);
             self.p2p_delay_recap_start = 0;
@@ -801,31 +836,35 @@ impl Monitor {
         self.recap_loss = self.info.loss;
     }
 
-    /// Updates the input-delay tracker from a server game packet and prints a
+    /// Updates the clock-drift tracker from a server game packet and prints a
     /// permanent recap line once per minute of match time. Packet-driven, so it
     /// also works in replay (where there is no active latency probe).
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
-        self.delay.on_download(d);
+        self.delay.on_download(d, ts);
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
         }
         if !self.delay.valid() {
             return;
         }
-        // Surface each sustained change in the server-ack delay as it happens.
+        // Surface each sustained change in the clock drift as it happens, labelled
+        // with which clock moved and what was happening (a pause, a sync, or open
+        // play — an unexplained step in open play is the one worth a closer look).
         if let Some((cur, delta)) = self.delay.check_jump(ts) {
-            out(self.delay_change_line(ts, cur, delta));
-            self.overlay_flash(Some(delay_flash(delta)));
+            let ctx = self.drift_context(ts, delta);
+            out(self.delay_change_line(ts, cur, delta, &ctx));
+            self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
         }
         if self.delay_recap_start == 0 {
             self.delay_recap_start = ts;
         }
         if (ts - self.delay_recap_start) / 1_000_000 >= RECAP_SECS {
             let (floor, peak) = self.delay.take_period_range_ms();
+            let echo = self.echo_clause();
             let jit = self.jitter_clause();
             let tp = self.throughput_clause();
             out(format!(
-                "  {DIM}{}{RESET}  input delay — floor {floor} ms · peak {peak} ms{jit}{tp}\n",
+                "  {DIM}{}{RESET}  clock drift — floor {floor} ms · peak {peak} ms{echo}{jit}{tp}\n",
                 fmt_hm(ts),
             ));
             self.delay_recap_start = ts;
@@ -836,9 +875,19 @@ impl Monitor {
         }
     }
 
-    /// A live input-delay change line: increased or recovered, with the current total.
+    /// Input echo for the current recap period: "" until it was first seen this
+    /// match, `--` for a minute without a clear reading (pause, dead balls).
+    fn echo_clause(&mut self) -> String {
+        match self.echo.take_period() {
+            Some(e) => format!("  ·  input echo ~{} ms (max {})", e.median, e.max),
+            None if self.echo.have() => "  ·  input echo --".to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// A live input-delay (P2P) or clock-drift (C-S) change line: increased or recovered, with the current total.
     /// Rings the terminal bell on an increase when sound is enabled.
-    fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64) -> String {
+    fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64, ctx: &str) -> String {
         let sign = if delta > 0 { "+" } else { "−" };
         let bell = if delta > 0 && self.cfg.sound {
             "\x07"
@@ -846,17 +895,47 @@ impl Monitor {
             ""
         };
         format!(
-            "{bell}  {YELLOW}!{RESET} {} input delay change: {sign}{} ms → now {cur} ms\n",
+            "{bell}  {YELLOW}!{RESET} {} {} change: {sign}{} ms → now {cur} ms{ctx}\n",
             fmt_hm(ts),
+            crate::overlay::delay_label(self.info.p2p),
             delta.abs(),
         )
     }
 
-    /// Named network-manipulation signatures on the client-server leg. CS-only:
-    /// you see the Konami relay's fixed tick, not the opponent, so the readable
-    /// footprint is latency inflation — a flat ping while your input delay sits
-    /// high and ratchets up without recovering (the download-throttle signature;
-    /// see Match 7). Observational, scoped CS because in P2P input delay == ping.
+    /// A clause for a client-server drift step: which send clock moved (compared
+    /// with the last step) and what was happening at the time. Empty if the slips
+    /// are not measured yet. Observational — it never asserts a cause.
+    fn drift_context(&mut self, ts: Micros, delta: i64) -> String {
+        let (Some(cli), Some(srv)) = (self.delay.client_slip_ms(), self.delay.server_slip_ms())
+        else {
+            return String::new();
+        };
+        let dcli = (cli - self.prev_cli_slip).abs();
+        let dsrv = (srv - self.prev_srv_slip).abs();
+        self.prev_cli_slip = cli;
+        self.prev_srv_slip = srv;
+        let _ = delta;
+        let whose = if dsrv >= dcli {
+            "server clock moved"
+        } else {
+            "your clock moved"
+        };
+        let near = |ev: Micros| ev != 0 && ts >= ev && ts - ev <= 3_000_000;
+        let when = if near(self.last_ctrl_ts) {
+            "during a pause"
+        } else if near(self.last_sync_ts) {
+            "at a sync window"
+        } else {
+            "in open play"
+        };
+        format!("  ({whose}, {when})")
+    }
+
+    /// Named signatures on the client-server leg. You see the Konami relay's fixed
+    /// tick, not the opponent, so the one thing readable here is clock drift: the
+    /// ping stays flat while the server's clock and ours sit far apart or keep
+    /// separating. The wording states the measurement only. What causes the drift,
+    /// and whether it is felt as delay, is not known (see `delay.rs`).
     fn cs_signatures(&self, elapsed: i64) -> Vec<crate::p2p_delay::Signature> {
         let mut v: Vec<crate::p2p_delay::Signature> = Vec::new();
         if !self.delay.valid() || elapsed < 60 {
@@ -864,8 +943,8 @@ impl Monitor {
         }
         let i = &self.info;
         // "Flat ping" = little loss and an average that sits close to the floor, so
-        // a rising input delay is not just a bad line. Without it the inflation
-        // signature can't be separated from ordinary congestion, so we don't claim it.
+        // the drift is not just a bad line. Without it the signature can't be
+        // separated from ordinary congestion, so we don't claim it.
         if !ping_looks_flat(i.min, i.avg, i.max_loss, i.samples) {
             return v;
         }
@@ -874,12 +953,12 @@ impl Monitor {
         let floor = self.delay.floor_ms();
         let inc = self.delay.increases() as i64;
         let dec = self.delay.decreases() as i64;
-        // Sustained (time-averaged) elevation is what separates real inflation from
+        // Sustained (time-averaged) elevation is what separates lasting drift from
         // a transient warm-up spike; peak alone would false-positive on a kickoff
         // sweep. Three triggers, from plainest to the sensitive ones you asked for:
-        //  1. heavy sustained delay; 2. sustained delay well above its own floor;
-        //  3. a net upward ratchet (more rises than recoveries) = faster-than-clean
-        //     upward drift, the ack-offset-drift signal.
+        //  1. large sustained drift; 2. sustained drift well above its own floor;
+        //  3. a net upward ratchet (more rises than recoveries) = drift that is not
+        //     being recovered.
         let heavy = avg >= 80;
         let above_floor = avg >= 30 && avg >= floor.max(1) * 3;
         let ratchet = inc - dec >= 3 && peak >= 60 && avg >= 30;
@@ -892,9 +971,9 @@ impl Monitor {
                 "ratcheting up without recovering"
             };
             v.push((
-                "latency_inflation",
+                "clock_drift",
                 format!(
-                    "Latency inflation - ping flat (~{} ms avg, {}-{} ms) but input delay {why}: avg {} ms, peak {} ms, floor {} ms, {} rises vs {} recoveries. Download-throttle / latency-equalisation footprint",
+                    "Clock drift - ping flat (~{} ms avg, {}-{} ms) but the server's clock and yours moved apart, {why}: avg {} ms, peak {} ms, floor {} ms, {} rises vs {} recoveries. Cause and effect on play not known",
                     i.avg, i.min, i.max, avg, peak, floor, inc, dec,
                 ),
             ));
@@ -909,6 +988,7 @@ impl Monitor {
     /// long the stream paused before the catch-up burst.
     fn note_sync(&mut self, ts: Micros, pause_ms: u32) {
         self.sync_events += 1;
+        self.last_sync_ts = ts;
         out(format!(
             "  {YELLOW}!{RESET} {} sync window - engine resync (stream paused ~{pause_ms} ms, then caught up)\n",
             fmt_hm(ts)
@@ -1002,8 +1082,8 @@ impl Monitor {
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
-            out(self.delay_change_line(ts, cur, delta));
-            self.overlay_flash(Some(delay_flash(delta)));
+            out(self.delay_change_line(ts, cur, delta, ""));
+            self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
         }
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
@@ -1076,7 +1156,7 @@ impl Monitor {
                 String::new()
             }
         } else if self.delay.valid() {
-            format!("  {DIM}input delay{RESET} {} ms", self.delay.cur_ms())
+            format!("  {DIM}clock drift{RESET} {} ms", self.delay.cur_ms())
         } else {
             String::new()
         };
@@ -1116,7 +1196,7 @@ impl Monitor {
             };
             let delay = if self.delay.valid() {
                 format!(
-                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
+                    " - clock drift — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
                     self.delay.avg_ms(),
                     self.delay.peak_ms(),
                     self.delay.increases(),
@@ -1148,6 +1228,14 @@ impl Monitor {
                     self.throughput.in_min(),
                 ));
             }
+            // Observational C-S metric (not a verdict): how fast the relay returned
+            // our own inputs. Includes the network round trip.
+            if let Some(e) = self.echo.stats().filter(|_| !i.p2p) {
+                out(format!(
+                    "  {DIM}Input echo ~{} ms ({}-{} ms, {} readings) - time for the server to return your inputs, ping included{RESET}\n",
+                    e.median, e.min, e.max, e.readings,
+                ));
+            }
             // Observational P2P metric (not a verdict): opponent packet size,
             // a frame-packing proxy.
             if i.p2p && self.p2p_delay.in_paylen_avg() > 0 {
@@ -1165,8 +1253,8 @@ impl Monitor {
                 ));
             }
             // Named signatures for both modes: P2P reads the opponent's own stream;
-            // C-S reads only the relay, so its one readable footprint is latency
-            // inflation. Observational - the player draws the conclusion.
+            // C-S reads only the relay, so the one thing readable there is
+            // clock drift. Observational - the player draws the conclusion.
             let mut cheats = if i.p2p {
                 crate::p2p_delay::likely_cheats(&self.p2p_delay.report(), elapsed)
             } else {
@@ -1177,7 +1265,7 @@ impl Monitor {
                 let clean = if i.p2p {
                     "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
                 } else {
-                    "No clear latency inflation this match. (In client-server you see only the relay, not the opponent, so a light download-throttle can leave no readable trace; receive-side/engine cheats leave none either.)"
+                    "No large clock drift this match. (In client-server you see only the relay, not the opponent, so manipulation on their side can leave no readable trace; receive-side/engine cheats leave none either.)"
                 };
                 out(format!("  {DIM}{clean}{RESET}\n"));
             } else {
@@ -1187,9 +1275,12 @@ impl Monitor {
                 for (_kind, c) in &cheats {
                     out(format!("    {YELLOW}\u{2022}{RESET} {c}\n"));
                 }
-                out(format!(
-                    "  {DIM}A clean connection does not produce this pattern.{RESET}\n"
-                ));
+                let note = if i.p2p {
+                    "A clean connection does not produce this pattern."
+                } else {
+                    "Your own connection looked clean while this happened; it does not show who or what caused it."
+                };
+                out(format!("  {DIM}{note}{RESET}\n"));
             }
             if i.p2p {
                 // The stream stopping within ~2 s of a disruption looks like the
@@ -1351,16 +1442,18 @@ fn csv_field(s: &str) -> String {
 }
 
 /// The overlay event for a delay change: up (climbing) or down (recovered).
-fn delay_flash(delta: i64) -> crate::overlay::Flash {
-    if delta > 0 {
-        crate::overlay::Flash::DelayUp
-    } else {
-        crate::overlay::Flash::DelayDown
+fn delay_flash(p2p: bool, delta: i64) -> crate::overlay::Flash {
+    use crate::overlay::Flash;
+    match (p2p, delta > 0) {
+        (true, true) => Flash::DelayUp,
+        (true, false) => Flash::DelayDown,
+        (false, true) => Flash::DriftUp,
+        (false, false) => Flash::DriftDown,
     }
 }
 
-/// Whether the round-trip looks flat enough to attribute a rising input delay to
-/// inflation rather than a bad line. Judged by how far the AVERAGE sits above the
+/// Whether the round-trip looks flat enough that clock drift is not just the
+/// effect of a bad line. Judged by how far the AVERAGE sits above the
 /// floor (min) — a single transient spike barely moves the average, unlike max-min,
 /// where one outlier (e.g. a 33 ms blip on an otherwise 13-15 ms line) would wrongly
 /// disqualify the whole match. Loss must also be low.

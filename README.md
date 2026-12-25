@@ -10,7 +10,7 @@ Runs on **Windows and Linux**. Free and open source.
 
 eFootball shows you five bars, and then your passes arrive half a second late. This tool watches the game's network
 traffic so you can see what is actually going on: which server you got (or which opponent, in peer-to-peer), the
-latency, the packet loss, your input delay, and — when something is manipulating the connection — the network
+latency, the packet loss, input delay or clock drift, and — when something is manipulating the connection — the network
 signature it leaves behind, for the whole match.
 
 Best part: the server location and latency show up **before you accept the match**. Too far, too laggy? Decline it
@@ -19,8 +19,8 @@ and pick your next one.
 ## Why
 
 The bars only give you a rough idea, once, when the match is found. They don't say where the server is, whether
-you're in peer-to-peer, or what happens after kick-off — and they certainly don't tell you when your input delay is
-being inflated while your ping stays flat. Here's what you get with the monitor instead:
+you're in peer-to-peer, or what happens after kick-off — and they certainly don't tell you when something
+changes while your ping stays flat. Here's what you get with the monitor instead:
 
 | | In-game bars | efootball-monitor |
 |---|---|---|
@@ -29,7 +29,8 @@ being inflated while your ping stays flat. Here's what you get with the monitor 
 | Know before accepting a match | no | location + latency on the accept screen |
 | Latency in ms | no | at match start, then every second |
 | Packet loss | no | yes, with a warning when it jumps |
-| Input delay (what you actually feel) | no | per-minute floor/peak, both modes |
+| Input delay (peer-to-peer) | no | per-minute floor/peak |
+| Clock drift and input echo (client-server) | no | per minute, experimental |
 | Network-manipulation signatures | no | named, live and in the summary |
 | During the match | no | yes, until the end |
 | History | no | `matchlogs.csv` |
@@ -46,7 +47,7 @@ On Windows a small always-on-top overlay window is shown by default, with just w
 CLIENT-SERVER  ·  Google Cloud us-west2
 Server: Los Angeles, USA
 34.94.144.233:5735
-ping 14 ms   0.0% loss   input delay 0 ms
+ping 14 ms   0.0% loss   clock drift 0 ms
 ```
 
 Once the match is under way the overlay also draws a live send-rate chart (see [The overlay](#the-overlay) below).
@@ -65,10 +66,10 @@ The tool never accepts or declines anything itself, you decide in the game.
 - Measures the server's response time at match start from the game's own handshake, then the latency every second
   as a small live graph, with a GOOD / OK / FAR hint to help you accept or decline.
 - Computes packet loss (server/opponent to you) and prints a line when it moves by more than 4 points.
-- Estimates your **input delay** — the lag the netcode adds on top of ping, which is what actually makes the game feel
-  heavy — once a minute as a floor/peak range, in both match types. A flat ping with a climbing input delay is the
-  tell a plain ping can't show.
-- **Flags network-manipulation signatures** (latency inflation, hold-and-release stream throttling, frame starvation,
+- In peer-to-peer, measures your **input delay** from the game's own probes, once a minute as a floor/peak range.
+- In client-server, tracks the **clock drift** between you and the server, and the **input echo**: how fast the server
+  returns your own inputs. Neither shows up in a plain ping.
+- **Flags network-manipulation signatures** (clock drift, hold-and-release stream throttling, frame starvation,
   injected latency spikes, send-rate caps) live and in the end-of-match summary — as named, evidence-bearing
   observations, not verdicts. See [Catching manipulation](#catching-manipulation).
 - Reports **engine sync windows** (the stream pausing then catching up) as they happen, with a per-match tally.
@@ -77,7 +78,7 @@ The tool never accepts or declines anything itself, you decide in the game.
 - Beeps when a match is found, so you can leave the window minimized.
 - Decodes the speed test the game runs before matchmaking: latency and loss to each Konami server it pings
   (`speed` command).
-- Logs every match to `matchlogs.csv` (duration, server, latency, worst loss, input-delay peak). After a few evenings
+- Logs every match to `matchlogs.csv` (duration, server, latency, worst loss, input-delay or clock-drift peak). After a few evenings
   you can see which servers and times work for you.
 - Small always-on-top window with the current match and a send-rate chart (Windows, on by default), or a text file
   for an OBS overlay.
@@ -96,9 +97,9 @@ own conclusion; that is deliberate, so the report stays credible.
 
 Signatures it recognises:
 
-- **Latency inflation** (client-server) — the ping stays flat and low while your input delay ratchets up and holds.
-  This is the download-throttle / latency-equalisation footprint: in client-server you only see the relay, so a
-  throttle on the opponent's own download leaves no direct trace, but the delay it pushes onto your side does.
+- **Clock drift** (client-server) — the ping stays flat while the server's clock and yours move apart and stay apart.
+  It tells you something happened that wasn't your connection. It doesn't tell you what caused it, or whether you felt
+  it. (Called "Latency inflation" up to 0.1.0.)
 - **Stream throttling (hold-and-release)** — the inbound stream repeatedly pauses for ~100 ms+ then bursts to catch
   up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated lag.
 - **Frame starvation** — your client reports, many times, that it is not receiving the opponent's frames (they
@@ -110,13 +111,13 @@ What is visible depends on the mode, and the tool says so:
 
 - **Peer-to-peer:** you have a direct link to the opponent, so you see their actual packets. Hold-and-release,
   frame starvation and send-rate manipulation on their side are directly observable.
-- **Client-server:** you only see the Konami relay, never the opponent. A light download-throttle can leave no
-  readable trace at all; the one footprint it does leave is the latency inflation on your own leg. Receive-side and
+- **Client-server:** you only see the Konami relay, never the opponent. Manipulation on their side can
+  leave no readable trace at all; the one signature available is clock drift. Receive-side and
   engine cheats leave no network signature in either mode — the summary states this plainly rather than implying a
   clean stream means a clean match.
 
-How each signature and metric is actually computed — the ack-offset, the hold-and-release timing, the latency-inflation
-triggers, the sync-window detection — is documented in [docs/DETECTION.md](docs/DETECTION.md).
+How each signature and metric is actually computed — the clock drift, the input echo, the
+hold-and-release timing, the sync-window detection — is documented in [docs/DETECTION.md](docs/DETECTION.md).
 
 ## Windows and Linux
 
@@ -140,11 +141,14 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line: `ping N ms`, packet loss, `input delay N ms`, and `lag X.Xs` when accumulated lag is being tracked;
+- a stats line: `ping N ms`, packet loss, `input delay N ms` (peer-to-peer) or `clock drift N ms` (client-server);
+- in client-server, a **clocks** line — `clocks  you +N ms   server +M ms` — showing each side's send-clock slip side by
+  side, so you can watch which one moves; the gap between them is the drift;
+and `lag X.Xs` when accumulated lag is being tracked;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
+- live **event flashes** — an input-delay or clock-drift change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
   pop up briefly as they happen.
 
 The chart history resets at the start of each match.
@@ -156,19 +160,20 @@ The chart history resets at the start of each match.
   Client-server (you and your opponent both play through this server)
   Server:   Los Angeles, USA (Google Cloud us-west2)  34.102.84.244:5735
   Ping:     33 ms   GOOD
-  ! 01:06 input delay change: +296 ms → now 296 ms
-  01:07  input delay — floor 167 ms · peak 296 ms  ·  jitter ±1.3 ms  ·  you 6.98 KB/s (floor 5.95), srv 6.58 KB/s (floor 5.29)
-  ! 01:08 signature: Latency inflation - ping flat (~14 ms avg) but input delay sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Download-throttle / latency-equalisation footprint
+  ! 01:06 clock drift change: +296 ms → now 296 ms  (your clock moved, during a pause)
+  01:07  clock drift — floor 167 ms · peak 296 ms  ·  input echo ~13 ms (max 15)  ·  jitter ±1.3 ms  ·  you 6.98 KB/s (floor 5.95), srv 6.58 KB/s (floor 5.29)
+  ! 01:08 signature: Clock drift - ping flat (~14 ms avg) but the server's clock and yours moved apart, sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Cause and effect on play not known
   ! 01:15 sync window - engine resync (stream paused ~72 ms, then caught up)
-  01:20  input delay — floor 704 ms · peak 722 ms  ·  jitter ±1.0 ms  ·  you 8.33 KB/s (floor 5.95), srv 7.92 KB/s (floor 5.29)
+  01:21  clock drift — floor 704 ms · peak 722 ms  ·  input echo ~12 ms (max 15)  ·  jitter ±1.0 ms  ·  you 8.33 KB/s (floor 5.95), srv 7.92 KB/s (floor 5.29)
   ...
-  ping ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ 14 ms  min 13 avg 14 max 15  loss 0.0%  input delay 667 ms  25:24
-  Match over - 25 min 25 s - ping avg 14 ms (min 13, max 33) - worst loss 0.8% - input delay — avg 388 ms · peak 741 ms · 15 rises · 9 recoveries (match)
+  ping ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ 14 ms  min 13 avg 14 max 15  loss 0.0%  clock drift 667 ms  25:24
+  Match over - 25 min 25 s - ping avg 14 ms (min 13, max 33) - worst loss 0.8% - clock drift — avg 388 ms · peak 741 ms · 15 rises · 9 recoveries (match)
   Send rate - you 8.41 KB/s avg (floor 5.95), server 7.99 KB/s avg (floor 5.29)
+  Input echo ~12 ms (8-18 ms, 207 readings) - time for the server to return your inputs, ping included
   Sync windows (engine resync): 3
   Network signatures observed this match (you draw the conclusion):
-    • Latency inflation - ping flat but input delay sustained high (avg 388 ms, peak 741 ms)
-  A clean connection does not produce this pattern.
+    • Clock drift - ping flat but the server's clock and yours moved apart (avg 388 ms, peak 741 ms)
+  Your own connection looked clean while this happened; it does not show who or what caused it.
 ```
 
 (Illustrative values. In the terminal, ping values and bars are colored: green, yellow, orange, red.)
@@ -242,7 +247,7 @@ Options:
 | `--record <FILE>` | off | also save the game traffic to a `.pcap` |
 | `--max-ping <MS>` | `120` | matches at or above this ping are flagged `FAR` |
 | `--no-show-ip` | IPs shown | hide IP addresses and ports (e.g. when streaming) |
-| `--no-sound` | beeps on | don't beep when the input delay increases |
+| `--no-sound` | beeps on | don't beep when the input delay or clock drift increases |
 | `--ascii` | off | plain characters, if the ping graph shows up as boxes in an old console |
 
 The overlay window (Windows) is on by default: drag it to move it, right-click to hide it until the next match.
@@ -276,24 +281,32 @@ keep-alive messages the game exchanges with the opponent.
 **`! packet loss x% (was y%)`** shows up when loss changes by more than 4 points. The game sends data in groups of 256
 messages, so loss is counted per group, in the server/opponent → you direction.
 
-### Input delay
+### Input delay (peer-to-peer)
 
-Input delay is the lag the netcode adds on top of ping — how far behind your inputs are actually being applied. A
-healthy connection has low ping *and* low input delay; a flat ping with a climbing input delay is what a plain ping
-can't show, and it's what makes the game feel heavy.
+The round trip of the game's own probes to your opponent, minus the time they report holding the reply, so it normally
+sits close to ping.
 
-- **Per-minute recap:** `input delay — floor F ms · peak P ms`. The **floor** is the quiet baseline that minute (a
-  floor that creeps up off ping is the inflation tell); the **peak** is the worst moment. In client-server the delay
-  is the server's ack-offset (how far behind it is acknowledging your uploads), which can run far above ping; in
-  peer-to-peer it's derived from the direct round-trip to the opponent, so it sits closer to ping.
-- **Live changes:** `! HH:MM input delay change: +N ms → now C ms` when the delay makes a sustained step up (`+`) or
-  recovers (`−`). The number is the size of the change; `now C ms` is where it ended up.
+- **Per-minute recap:** `input delay — floor F ms · peak P ms`: the best and worst level that minute.
+- **Live changes:** `! HH:MM input delay change: +N ms → now C ms` for a sustained step up (`+`) or a recovery (`−`).
 - **Summary:** `input delay — avg A ms · peak P ms · N rises · M recoveries (match)`.
 
-Input delay is quantised to the engine's ~18.5 ms packet interval, so values move in ~18–19 ms steps. It is an
-estimate from reverse-engineered, undocumented header counters: the ranking (when and how much it grows) is reliable,
-while the absolute milliseconds depend on the chosen baseline and are approximate. The fields are not published by
-Konami and may break with a game update, in which case the line simply stops appearing.
+### Clock drift and input echo (client-server)
+
+You and the server each send one numbered packet per tick. **Clock drift** is how far the two have moved apart since the
+best moment of the match, printed in the same three forms (`clock drift — floor F ms · peak P ms`, and so on). It moves
+in ~18–19 ms steps. The overlay shows the two clocks side by side (`clocks  you +N ms   server +M ms`), and each change
+line says which clock moved and whether it happened during a pause, at a sync window, or in open play.
+
+It is **not** the time your inputs take to register. Up to version 0.1.0 it was labelled "input delay", based on a
+misread field; see [docs/DETECTION.md](docs/DETECTION.md#client-server-clock-drift). Whether drift is felt in the game
+is not known.
+
+**Input echo** (experimental) is the closer look at your inputs: `input echo ~N ms (max M)` is how long the server takes
+to return them, ping included, accurate to about 18.5 ms. `--` means a minute without a clear reading, such as a pause.
+A low echo means your inputs were coming back promptly. It can't show when the game applied them or drew the result.
+
+All of these are estimates from undocumented traffic. The fields are not published by Konami and may break with a game
+update, in which case the line simply stops appearing.
 
 ### Signatures and sync windows
 
@@ -314,7 +327,7 @@ sustained cap on either side's send rate is readable directly. In peer-to-peer t
 own upload; in client-server it's the Konami relay's downstream, not the opponent.
 
 **End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a summary with the ping,
-loss, input delay, send rate, sync-window count and any signatures. A match that ends within 60 s was most likely
+loss, input delay or clock drift, send rate, sync-window count and any signatures. A match that ends within 60 s was most likely
 declined or cancelled. In client-server it can also mean the game switched to TCP, which the tool can't see.
 
 **Speed test**: before matchmaking the game pings a bunch of Konami servers. A few seconds after that, a table shows
@@ -328,8 +341,9 @@ One line per match longer than 90 s:
 
 `MatchTime, IP, Port, Region, MatchMode, Provider, MatchDuration, InitialDelay(ms), MinDelay(ms), AvgDelay(ms), MaxDelay(ms), MaxLossRate, MaxInputDelay(slots), MaxInputDelay(ms)`
 
-The two `MaxInputDelay` columns are the input-delay peak, in engine "slots" (one ~18.5 ms packet interval) and in ms;
-they are blank when the metric could not be decoded.
+The two `MaxInputDelay` columns are the input-delay peak in peer-to-peer and the clock-drift peak in client-server, in
+engine "slots" (one ~18.5 ms packet interval, client-server only) and in ms. The column names are unchanged so existing
+logs keep working. They are blank when the metric could not be decoded.
 
 ## Recording and sharing a session
 
@@ -371,7 +385,7 @@ match, or port mirroring not set up (consoles).
 **Overlay not visible**: the game must be in windowed or borderless mode, not exclusive fullscreen. The overlay is
 Windows-only and on by default.
 
-**Input delay or a signature line stopped appearing**: a game update may have changed the undocumented counters.
+**Input delay, clock drift or a signature line stopped appearing**: a game update may have changed the undocumented counters.
 Record with `--record`, anonymize, and open an issue with the capture.
 
 **Wrong mode, missed match, weird numbers**: record with `--record`, anonymize, open an issue.

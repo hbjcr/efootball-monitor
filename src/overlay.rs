@@ -22,7 +22,8 @@ pub enum Status {
         /// Latest latency in ms (initial latency until the first sample).
         latency: i64,
         loss: f32,
-        /// Experimental input delay in ms; `None` when not available.
+        /// Experimental, in ms; `None` when not available. Input delay in P2P,
+        /// clock drift in C-S (see `delay_label`).
         delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
@@ -33,6 +34,10 @@ pub enum Status {
         /// Observational P2P metric: smoothed opponent packet size (bytes),
         /// a frame-packing proxy. 0 in C-S or until measured.
         opp_pkt_b: u32,
+        /// Client-server only: your and the server's send-clock slip in ms, shown
+        /// side by side. `None` in P2P or before they are measured.
+        clk_cli_ms: Option<i64>,
+        clk_srv_ms: Option<i64>,
     },
 }
 
@@ -59,6 +64,10 @@ pub enum Flash {
     DelayUp,
     /// Input delay stepped down (recovered).
     DelayDown,
+    /// Client-server: the two clocks moved further apart.
+    DriftUp,
+    /// Client-server: the two clocks moved back together.
+    DriftDown,
     /// Engine sync/resync window: the stream paused then caught up in a burst.
     Sync,
 }
@@ -68,15 +77,15 @@ impl Flash {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rgb(self) -> u32 {
         match self {
-            Flash::Hold => 0xfacc15,      // yellow
-            Flash::Starve => 0xfb923c,    // orange
-            Flash::Spike => 0xf87171,     // red
-            Flash::Bunch => 0x60a5fa,     // blue
-            Flash::Reorder => 0xc084fc,   // purple
-            Flash::Dup => 0x34d399,       // green
-            Flash::DelayUp => 0xf87171,   // red
-            Flash::DelayDown => 0x4ade80, // green
-            Flash::Sync => 0x22d3ee,      // cyan
+            Flash::Hold => 0xfacc15,                         // yellow
+            Flash::Starve => 0xfb923c,                       // orange
+            Flash::Spike => 0xf87171,                        // red
+            Flash::Bunch => 0x60a5fa,                        // blue
+            Flash::Reorder => 0xc084fc,                      // purple
+            Flash::Dup => 0x34d399,                          // green
+            Flash::DelayUp | Flash::DriftUp => 0xf87171,     // red
+            Flash::DelayDown | Flash::DriftDown => 0x4ade80, // green
+            Flash::Sync => 0x22d3ee,                         // cyan
         }
     }
 
@@ -92,18 +101,32 @@ impl Flash {
             Flash::Dup => "DUP",
             Flash::DelayUp => "DELAY \u{2191}",
             Flash::DelayDown => "DELAY \u{2193}",
+            Flash::DriftUp => "DRIFT \u{2191}",
+            Flash::DriftDown => "DRIFT \u{2193}",
             Flash::Sync => "SYNC",
         }
     }
 }
 
-/// Text lines shown by the window (also used by tests).
+/// What the delay reading is called in each mode. In P2P it is a measured round
+/// trip; in C-S it is only how far the server's clock and ours moved apart.
+pub fn delay_label(p2p: bool) -> &'static str {
+    if p2p {
+        "input delay"
+    } else {
+        "clock drift"
+    }
+}
+
+/// Text lines shown by the window (also used by tests). The fifth line is the
+/// side-by-side clocks (client-server only), empty otherwise.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn lines(s: &Status) -> [String; 4] {
+pub fn lines(s: &Status) -> [String; 5] {
     match s {
         Status::Waiting => [
             "efootball-monitor".into(),
             "Waiting for a match...".into(),
+            String::new(),
             String::new(),
             String::new(),
         ],
@@ -120,6 +143,8 @@ pub fn lines(s: &Status) -> [String; 4] {
             kbps_in,
             kbps_out,
             opp_pkt_b,
+            clk_cli_ms,
+            clk_srv_ms,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -147,13 +172,13 @@ pub fn lines(s: &Status) -> [String; 4] {
             } else {
                 ip.clone()
             };
-            // The current input delay is always shown (a permanent readout);
+            // The current delay or drift is always shown (a permanent readout);
             // "-- ms" until the first measurement is available.
             let d = match delay_ms {
                 Some(ms) => format!("{ms} ms"),
                 None => "-- ms".to_string(),
             };
-            let mut stats = format!("{lat}   {loss:.1}% loss   input delay {d}");
+            let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
@@ -161,7 +186,16 @@ pub fn lines(s: &Status) -> [String; 4] {
             // the stats line stays short enough not to clip. Opponent packet size
             // is still reported in the terminal recap/summary, not the overlay.
             let _ = (kbps_in, kbps_out, opp_pkt_b);
-            [head, who, ipline, stats]
+            // Side-by-side send clocks (client-server): a steady clock stays near
+            // 0; a clock that paused reads positive. The gap between them is the
+            // drift. "+N" so the sign is explicit.
+            let clocks = match (clk_cli_ms, clk_srv_ms) {
+                (Some(c), Some(s)) if !*p2p => {
+                    format!("clocks   you {c:+} ms    server {s:+} ms")
+                }
+                _ => String::new(),
+            };
+            [head, who, ipline, stats, clocks]
         }
     }
 }
@@ -682,7 +716,7 @@ mod win {
         SetBkMode(hdc, TRANSPARENT as _);
         let small = font(16, FW_SEMIBOLD as i32);
         let big = font(26, FW_BOLD as i32);
-        let [head, area, ip, stats] = lines(&status);
+        let [head, area, ip, stats, clocks] = lines(&status);
         text(hdc, 18, 8, &head, small, 0x9ca3af);
         text(hdc, 18, 30, &area, big, 0xf9fafb);
         if !ip.is_empty() {
@@ -694,6 +728,14 @@ mod win {
         }
         DeleteObject(small as _);
         DeleteObject(big as _);
+
+        // The two send clocks, on their own dim line on the left, clear of the
+        // chart legend on the right. Client-server only (empty string otherwise).
+        if !clocks.is_empty() {
+            let cf = font(13, FW_NORMAL as i32);
+            text(hdc, 18, 110, &clocks, cf, 0x9ca3af);
+            DeleteObject(cf as _);
+        }
 
         // Version, dim, up next to the "efootball-monitor" title line.
         let tiny = font(12, FW_NORMAL as i32);
@@ -752,6 +794,8 @@ mod tests {
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
+            clk_cli_ms: None,
+            clk_srv_ms: None,
         };
         assert_eq!(
             lines(&s),
@@ -759,7 +803,8 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "ping 182 ms   2.5% loss   input delay -- ms".to_string()
+                "ping 182 ms   2.5% loss   clock drift -- ms".to_string(),
+                String::new(),
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -767,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn match_lines_with_input_delay() {
+    fn match_lines_with_clock_drift() {
         let s = Status::Match {
             p2p: false,
             provider: String::new(),
@@ -781,10 +826,12 @@ mod tests {
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
+            clk_cli_ms: None,
+            clk_srv_ms: None,
         };
         assert_eq!(
             lines(&s)[3],
-            "ping 42 ms   0.0% loss   input delay 519 ms".to_string()
+            "ping 42 ms   0.0% loss   clock drift 519 ms".to_string()
         );
     }
 
@@ -803,6 +850,8 @@ mod tests {
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
+            clk_cli_ms: None,
+            clk_srv_ms: None,
         };
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
@@ -832,6 +881,8 @@ mod tests {
             kbps_in: 9.0,
             kbps_out: 11.0,
             opp_pkt_b: 104,
+            clk_cli_ms: None,
+            clk_srv_ms: None,
         };
         let stats = &lines(&s)[3];
         assert!(
@@ -853,5 +904,7 @@ mod tests {
         assert_eq!(Flash::Bunch.label(), "BURST");
         assert_eq!(Flash::DelayUp.label(), "DELAY \u{2191}");
         assert_eq!(Flash::DelayDown.label(), "DELAY \u{2193}");
+        assert_eq!(Flash::DriftUp.label(), "DRIFT \u{2191}");
+        assert_eq!(Flash::DriftDown.label(), "DRIFT \u{2193}");
     }
 }
