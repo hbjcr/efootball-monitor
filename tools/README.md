@@ -21,7 +21,7 @@ and packet sizes only.
 | Script | What it does |
 |---|---|
 | `ef_p2p_inspect.py` | Overview of a peer-to-peer match: peer/TTL, player IDs, per-stream loss/dupes/reorder, send-schedule steps, silences (held vs cut), starvation, in-game probe RTT, redundancy ramps. The ground-truth decoder the Rust metrics are validated against. |
-| `ef_relay_inspect.py` | The client-server (relay) equivalent: decodes the client-sequence / server-ack counters and the ~120 s sync-point stalls behind one-sided input-delay accumulation. |
+| `ef_relay_inspect.py` | The client-server (relay) equivalent: decodes the sequence counters and the ~120 s sync-point stalls behind clock drift. Its "server-ack offset" is that drift: the field is not an acknowledgement (see [PROTOCOL.md](../docs/PROTOCOL.md)). |
 | `ef_p2p_ack.py` | Hunts for a per-packet ack field (the P2P analog of the relay ack-offset). Also reports payload-size asymmetry over time. |
 | `ef_p2p_rate.py` | Per-second packet- and byte-rate consistency, both directions. Looks for a bandwidth-cap fingerprint (flat byte ceiling, negative size/rate correlation) and sustained low-rate dips. |
 | `ef_p2p_payload.py` | Probes the game-packet payload for a simulation/frame counter and the input layout. |

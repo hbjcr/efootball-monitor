@@ -13,7 +13,7 @@ Two principles run through all of it:
   cries cheat loses credibility the first time it is wrong, and several of these footprints have innocent explanations.
 
 Everything below is derived from reverse-engineered, undocumented header fields and from packet timing. The timing
-signals (arrival gaps, rates, loss) are ground truth from the capture; the counter-derived signals (input delay,
+signals (arrival gaps, rates, loss) are ground truth from the capture; the counter-derived signals (clock drift, input delay,
 frame starvation) depend on field interpretations that a game update could change, in which case those lines simply
 stop appearing.
 
@@ -27,29 +27,45 @@ packet as a client falls behind) and the **arrival timing**. Most detection keys
 Packet loss is counted per group of **256 messages**, in the server/opponent → you direction, and reported when it
 moves by more than 4 points.
 
-## Input delay
+## Input delay and clock drift
 
-Input delay is the lag the netcode adds **on top of** ping — how far behind your inputs are actually being applied. It
-is the single most useful number here, because the headline cheat (latency inflation) leaves ping untouched while
-driving input delay up. It is measured differently in the two modes.
+The two modes expose different things, so they get different names. Peer-to-peer gives a real round trip, reported as
+**input delay**. Client-server gives only **clock drift**, plus the experimental **input echo**.
 
-### Client-server: the ack-offset
+### Client-server: clock drift
 
-In client-server you only see the Konami relay, never the opponent. Each packet carries a sequence number and an
-acknowledgement of the other side's sequence. The tool tracks how far behind the server's acknowledgement of **your**
-uploads is running, in slots, relative to the least-delayed moment of the match (the **floor**). That offset is the
-input delay: when the engine holds your on-time inputs to wait for a late participant, the ack falls behind and the
-offset grows.
+In client-server you only see the Konami relay, never the opponent. You and the server each send one numbered packet per
+tick, at the same fixed rate. The tool compares the two counters and reports how far the clocks have moved apart since
+the best moment of the match. A step means one side's clock paused and the other's did not.
 
-- Reported per minute as **`input delay — floor F ms · peak P ms`**. The floor is the quiet baseline that minute (a
-  floor that creeps up off ping is the inflation tell); the peak is the worst moment.
-- A sustained move is coalesced into a single **`input delay change: +N ms → now C ms`** event, so a continuous climb
+- Reported per minute as **`clock drift — floor F ms · peak P ms`**: the lowest and highest level that minute.
+- A sustained move is coalesced into a single **`clock drift change: +N ms → now C ms`** event, so a continuous climb
   is one line, not a stream of them. (It fires on a reversal of ~30 ms or once the value settles.)
 - Quantised to slots, so it moves in ~18–19 ms steps.
 - Reported only while the decoded sequence advances at the expected rate; otherwise it is hidden rather than guessed.
 
-The ranking (when and how much it grows) is reliable; the absolute milliseconds depend on the chosen baseline and are
-approximate.
+**What it does not show.** It is not a measurement of when your inputs reach the server or are applied. Versions up to
+0.1.0 called it "input delay", on the reading that one of the counters was the server's acknowledgement of your uploads.
+That was wrong: the field repeats the server's own counter (see [PROTOCOL.md](PROTOCOL.md)). Large drift may or may not
+be felt as delay; that has not been established either way.
+
+### Client-server: the input echo (experimental)
+
+The input echo is the direct look at your inputs that clock drift cannot give. The size of each packet the relay sends you correlates with the size of the packet **you**
+sent a short time earlier, with one sharp peak. We read that as the relay returning your own inputs, so the position of
+the peak is the time from sending an input to getting it back.
+
+- Computed from sizes and timing only, so it needs no header field and works on truncated captures.
+- Every 5 s, over the last 20 s: the slow trend of both size series is removed, then they are correlated at every lag
+  from 0 to 1.5 s. A reading counts only if one peak clearly dominates and the two windows before it agree. Menus,
+  pauses and long dead balls carry no input activity and give no reading (`input echo --`).
+- **Includes the network round trip.** Compare it with ping: a similar value means the server added little.
+- Accurate to about one slot (~18.5 ms). Movement within that is phase between the two send clocks, not delay.
+- **What it cannot show:** which simulation frame your input is applied to, or when it reaches your screen. A steady echo
+  in a match that felt slow means the inputs arrived on time and the cause is elsewhere; it does not mean there was none.
+- No signature is raised from it. In a match whose clock drift reached 741 ms the echo stayed at ~12 ms: the
+  server was returning the inputs promptly the whole time.
+- Control blocks (packets over 218 bytes, sent during pauses) are left out: their request-reply rhythm is not an echo.
 
 ### Peer-to-peer: the probe round-trip
 
@@ -64,26 +80,24 @@ direct measurement, P2P input delay sits close to ping, and the cheat footprints
 Each signature is printed the moment it fires (`! HH:MM signature: …`) and again in the end-of-match summary under
 *Network signatures observed this match (you draw the conclusion)*.
 
-### Latency inflation (client-server)
+### Clock drift (client-server)
 
-The headline footprint, and the only one a download-throttle leaves on your side in client-server. It fires when the
-**ping is flat** but the **input delay is sustained high**. The match must be at least 60 s old.
+The only signature available in client-server (named "Latency inflation" up to 0.1.0). It fires when the **ping is flat**
+but the **clock drift is sustained**. The match must be at least 60 s old.
 
 "Flat ping" is judged by how close the average sits to the floor (`avg − min` small) together with low loss — *not* by
 the raw max−min spread, so a single transient ping spike on an otherwise flat line does not disqualify the match. (That
-distinction was a real false-negative: a 13–15 ms line with one 33 ms blip once hid a ratchet to 741 ms.)
+distinction was a real false-negative: a 13–15 ms line with one 33 ms blip once hid a climb to 741 ms.)
 
 Given a flat ping, any of three triggers raises it, from plainest to most sensitive:
 
-1. **Heavy** — average input delay ≥ 80 ms.
+1. **Large** — average drift ≥ 80 ms.
 2. **Well above its floor** — average ≥ 30 ms and ≥ 3× the floor.
-3. **Ratcheting** — more rises than recoveries by at least 3, with peak ≥ 60 ms and average ≥ 30 ms (a net upward
-   drift that recovers less than it climbs).
+3. **Not recovering** — more rises than recoveries by at least 3, with peak ≥ 60 ms and average ≥ 30 ms.
 
-The message spells out which trigger and the numbers (`avg … ms, peak … ms, floor … ms, N rises vs M recoveries`) and
-names it the **download-throttle / latency-equalisation footprint**: a cheater throttling their own download falls
-behind continuously, the server equalises, and the on-time player's input delay climbs — while ping, which measures
-only transit, stays clean.
+The message gives the trigger and the numbers. It says that the clocks separated while your own connection looked clean.
+It does not say why, or that anyone caused it: a participant arriving late at a sync point, a pause, or the server itself
+could each do it, and one side's capture cannot tell them apart.
 
 ### Stream throttling — hold-and-release (peer-to-peer visible)
 
@@ -128,16 +142,16 @@ tallied in the summary. Resyncs are normal engine behaviour in small numbers; a 
 
 | Technique | Peer-to-peer | Client-server |
 |---|---|---|
-| Latency inflation (input-delay ratchet) | via probe RTT | **yes** (ack-offset) |
+| Input delay | **yes** (probe round trip) | not measurable; input echo shows how fast inputs come back |
+| Clock drift | not measured | **yes** |
 | Hold-and-release stream throttling | **yes** (opponent's packets) | relay only — usually hidden |
 | Frame starvation | **yes** | hidden |
 | Send-rate cap on the opponent | **yes** | hidden (you see the relay, not the opponent) |
-| Download-throttle on the opponent | indirect | invisible except via the latency inflation it causes |
+| Download-throttle on the opponent | indirect | no known direct trace |
 | Engine sync windows | yes | yes |
 
 The reason client-server is thinner: you share a relay with the opponent and never see their leg. A throttle on the
-opponent's own download never touches your wire; its only trace on your side is the input-delay inflation the server's
-equalisation pushes onto you. And **receive-side or engine cheats leave no network signature in either mode** — a
+opponent's own download never touches your wire, and no footprint of it on your side has been confirmed. And **receive-side or engine cheats leave no network signature in either mode** — a
 clean stream does not prove a clean match, and the summary says so rather than implying otherwise.
 
 ## Validating the detection

@@ -22,7 +22,8 @@ pub enum Status {
         /// Latest latency in ms (initial latency until the first sample).
         latency: i64,
         loss: f32,
-        /// Experimental input delay in ms; `None` when not available.
+        /// Experimental, in ms; `None` when not available. Input delay in P2P,
+        /// clock drift in C-S (see `delay_label`).
         delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
@@ -59,6 +60,10 @@ pub enum Flash {
     DelayUp,
     /// Input delay stepped down (recovered).
     DelayDown,
+    /// Client-server: the two clocks moved further apart.
+    DriftUp,
+    /// Client-server: the two clocks moved back together.
+    DriftDown,
     /// Engine sync/resync window: the stream paused then caught up in a burst.
     Sync,
 }
@@ -68,15 +73,15 @@ impl Flash {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rgb(self) -> u32 {
         match self {
-            Flash::Hold => 0xfacc15,      // yellow
-            Flash::Starve => 0xfb923c,    // orange
-            Flash::Spike => 0xf87171,     // red
-            Flash::Bunch => 0x60a5fa,     // blue
-            Flash::Reorder => 0xc084fc,   // purple
-            Flash::Dup => 0x34d399,       // green
-            Flash::DelayUp => 0xf87171,   // red
-            Flash::DelayDown => 0x4ade80, // green
-            Flash::Sync => 0x22d3ee,      // cyan
+            Flash::Hold => 0xfacc15,                         // yellow
+            Flash::Starve => 0xfb923c,                       // orange
+            Flash::Spike => 0xf87171,                        // red
+            Flash::Bunch => 0x60a5fa,                        // blue
+            Flash::Reorder => 0xc084fc,                      // purple
+            Flash::Dup => 0x34d399,                          // green
+            Flash::DelayUp | Flash::DriftUp => 0xf87171,     // red
+            Flash::DelayDown | Flash::DriftDown => 0x4ade80, // green
+            Flash::Sync => 0x22d3ee,                         // cyan
         }
     }
 
@@ -92,8 +97,20 @@ impl Flash {
             Flash::Dup => "DUP",
             Flash::DelayUp => "DELAY \u{2191}",
             Flash::DelayDown => "DELAY \u{2193}",
+            Flash::DriftUp => "DRIFT \u{2191}",
+            Flash::DriftDown => "DRIFT \u{2193}",
             Flash::Sync => "SYNC",
         }
+    }
+}
+
+/// What the delay reading is called in each mode. In P2P it is a measured round
+/// trip; in C-S it is only how far the server's clock and ours moved apart.
+pub fn delay_label(p2p: bool) -> &'static str {
+    if p2p {
+        "input delay"
+    } else {
+        "clock drift"
     }
 }
 
@@ -147,13 +164,13 @@ pub fn lines(s: &Status) -> [String; 4] {
             } else {
                 ip.clone()
             };
-            // The current input delay is always shown (a permanent readout);
+            // The current delay or drift is always shown (a permanent readout);
             // "-- ms" until the first measurement is available.
             let d = match delay_ms {
                 Some(ms) => format!("{ms} ms"),
                 None => "-- ms".to_string(),
             };
-            let mut stats = format!("{lat}   {loss:.1}% loss   input delay {d}");
+            let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
             if let Some(ms) = lag_ms {
                 stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
             }
@@ -759,7 +776,7 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "ping 182 ms   2.5% loss   input delay -- ms".to_string()
+                "ping 182 ms   2.5% loss   clock drift -- ms".to_string()
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -767,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn match_lines_with_input_delay() {
+    fn match_lines_with_clock_drift() {
         let s = Status::Match {
             p2p: false,
             provider: String::new(),
@@ -784,7 +801,7 @@ mod tests {
         };
         assert_eq!(
             lines(&s)[3],
-            "ping 42 ms   0.0% loss   input delay 519 ms".to_string()
+            "ping 42 ms   0.0% loss   clock drift 519 ms".to_string()
         );
     }
 
@@ -853,5 +870,7 @@ mod tests {
         assert_eq!(Flash::Bunch.label(), "BURST");
         assert_eq!(Flash::DelayUp.label(), "DELAY \u{2191}");
         assert_eq!(Flash::DelayDown.label(), "DELAY \u{2193}");
+        assert_eq!(Flash::DriftUp.label(), "DRIFT \u{2191}");
+        assert_eq!(Flash::DriftDown.label(), "DRIFT \u{2193}");
     }
 }

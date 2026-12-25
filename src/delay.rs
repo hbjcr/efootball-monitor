@@ -1,24 +1,30 @@
-//! Experimental: one-sided input-delay accumulation in a client-server match.
+//! Experimental: clock drift in a client-server match.
 //!
 //! eFootball client-server game packets carry obfuscated 16-bit counters behind
 //! static XOR masks. The values count *down*, so the real number is
 //! `0xFFFF - (raw ^ mask)`:
 //!
-//! | field                           | direction        | bytes | mask     |
-//! |---------------------------------|------------------|-------|----------|
-//! | client sequence                 | local  -> server | 20,21 | `0x0134` |
-//! | server's ack of the client seq  | server -> local  | 19,20 | `0x2480` |
+//! | field                                  | direction        | bytes | mask     |
+//! |----------------------------------------|------------------|-------|----------|
+//! | client sequence                        | local  -> server | 20,21 | `0x0134` |
+//! | server sequence, plus a fixed constant | server -> local  | 19,20 | `0x2480` |
 //!
-//! The server's acknowledgement of our uploads falls behind our latest sent
-//! sequence whenever the engine pauses at a ~120 s sync point to wait for a late
-//! participant: the on-time client keeps that timing lead and never gives it back
-//! during play, which is felt as input delay. One sequence step ("slot") is one
-//! packet at the fixed ~54 pkt/s send rate, i.e. `1000/54` ms.
+//! Both sides send one packet per tick at a fixed ~54 pkt/s, so the difference
+//! between the two counters says how far the two send clocks have moved apart.
+//! It changes when one side's clock pauses and the other's does not, typically
+//! at the engine's ~120 s sync points and around pauses. One sequence step
+//! ("slot") is one packet, i.e. `1000/54` ms.
 //!
-//! The offset `server_ack - client_seq` has an arbitrary origin, so the delay is
-//! measured against the match's least-delayed level. That reference is the 99th
-//! percentile of the offset (not the single maximum), which is robust to a brief
-//! kick-off spike yet still tracks the clean baseline.
+//! Up to 0.1.0 the second field was taken for the server's acknowledgement of our
+//! uploads, and this number was called "input delay". It is not one: it equals
+//! the server's own sequence (bytes 9,10) plus a constant in every packet checked,
+//! so it carries nothing about when our inputs arrived. Whether drift is felt as
+//! delay in the game is unknown. `echo.rs` measures how fast inputs come back.
+//!
+//! The difference has an arbitrary origin, so drift is measured against the
+//! match's best level. That reference is the 99th percentile of the offset (not
+//! the single maximum), which is robust to a brief kick-off spike yet still tracks
+//! the baseline.
 //!
 //! These byte positions and masks are reverse-engineered and are not documented
 //! by Konami; they can change with any game update. The tracker checks that the
@@ -32,8 +38,8 @@ pub const SLOT_MS: f64 = 1000.0 / 54.0;
 
 const UP_SEQ_OFF: usize = 20;
 const UP_SEQ_MASK: u16 = 0x0134;
-const DN_ACK_OFF: usize = 19;
-const DN_ACK_MASK: u16 = 0x2480;
+const DN_SEQ_OFF: usize = 19;
+const DN_SEQ_MASK: u16 = 0x2480;
 
 /// Samples of each stream before validity is decided.
 const WARMUP: u32 = 120;
@@ -171,7 +177,7 @@ enum State {
     Disabled,
 }
 
-/// Tracks the input-delay accumulation for the current client-server match.
+/// Tracks the clock drift for the current client-server match.
 pub struct DelayTracker {
     state: State,
     up: Unwrap,
@@ -231,7 +237,7 @@ impl DelayTracker {
         }
     }
 
-    /// Average input delay over the match, in ms (0 if none measured yet).
+    /// Average clock drift over the match, in ms (0 if none measured yet).
     pub fn avg_ms(&self) -> i64 {
         if self.n_samples == 0 {
             0
@@ -288,8 +294,7 @@ impl DelayTracker {
     pub fn peak_slots(&self) -> i64 {
         self.peak_slots
     }
-    /// The lowest input delay seen this match, in ms (the quiet floor, ~ping).
-    /// Sustained delay well above this floor is the latency-inflation signature.
+    /// The lowest clock drift seen this match, in ms.
     pub fn floor_ms(&self) -> i64 {
         if self.floor_slots == i64::MAX {
             0
@@ -318,21 +323,21 @@ impl DelayTracker {
         self.up_last = Some((seq, ts));
     }
 
-    /// A server -> local game packet: update the server's ack and the offset.
+    /// A server -> local game packet: update the server's clock and the offset.
     pub fn on_download(&mut self, payload: &[u8]) {
         if self.state == State::Disabled {
             return;
         }
-        let Some(raw) = decode(payload, DN_ACK_OFF, DN_ACK_MASK) else {
+        let Some(raw) = decode(payload, DN_SEQ_OFF, DN_SEQ_MASK) else {
             return;
         };
-        let ack = self.dn.push(raw);
+        let srv = self.dn.push(raw);
         self.dn_samples += 1;
         let Some(up) = self.up_seq else { return };
 
-        // Smooth the raw offset; more negative = the server is further behind
-        // acknowledging our uploads = more input delay on our side.
-        self.recent.push(ack - up);
+        // Smooth the raw offset; more negative = the server's clock is further
+        // behind ours.
+        self.recent.push(srv - up);
         if self.recent.len() > SMOOTH {
             self.recent.remove(0);
         }
@@ -379,8 +384,8 @@ impl DelayTracker {
     }
 
     /// The (floor, peak) delay in ms over the current recap period, then resets
-    /// both for the next period. The floor is the quiet baseline this minute (a
-    /// floor that creeps up off ping is the latency-inflation tell); the peak is
+    /// both for the next period. The floor is the lowest level this minute (a
+    /// floor that keeps climbing is drift that is not being recovered); the peak is
     /// the worst, surfacing brief spikes the sustained-change events filter out.
     pub fn take_period_range_ms(&mut self) -> (i64, i64) {
         let floor = if self.period_floor == i64::MAX {
@@ -435,7 +440,7 @@ mod tests {
         payload(UP_SEQ_OFF, UP_SEQ_MASK, seq)
     }
     fn dn(ack: u16) -> Vec<u8> {
-        payload(DN_ACK_OFF, DN_ACK_MASK, ack)
+        payload(DN_SEQ_OFF, DN_SEQ_MASK, ack)
     }
 
     #[test]
@@ -468,7 +473,7 @@ mod tests {
 
         // The server's ack now freezes while we keep sending 40 more packets;
         // then it stays frozen. The offset settles 40 slots below the clean
-        // baseline => 40 slots of added input delay.
+        // baseline => 40 slots of drift.
         let last_seq = base + 299;
         let frozen_ack = last_seq - 1000;
         for k in 1..=40u16 {

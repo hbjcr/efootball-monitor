@@ -24,23 +24,29 @@ with 10 messages or fewer are ignored. The match is considered over after **8 s*
 During the match the tool measures the server latency once per second with a TCP connection to the server's game port
 (`connect()` time; 1000 ms when it fails). Servers using port 5735 do not accept TCP and are measured with an ICMP echo.
 
-### Input delay (reverse-engineered)
+### Clock drift (reverse-engineered)
 
 Client-server game packets also carry obfuscated 16-bit counters behind static XOR masks. The real value counts
-*down*: `value = 0xFFFF − (raw ^ mask)`. Two of them let the tool estimate accumulated input delay:
+*down*: `value = 0xFFFF − (raw ^ mask)`.
 
 | Counter | Direction | Bytes | Mask |
 |---|---|---|---|
 | Client sequence | local → server | 20–21 | `0x0134` |
-| Server's ack of the client sequence | server → local (`0xf188`) | 19–20 | `0x2480` |
+| Client sequence + constant | local → server | 10–11 | `0x3F5C` |
+| Server sequence | server → local (`0xf188`) | 9–10 | `0x113F` |
+| Server sequence + constant | server → local (`0xf188`) | 19–20 | `0x2481` (the tool uses `0x2480`; only the lowest bit differs) |
+
+The two "+ constant" fields were long read as each side acknowledging the other's sequence. They are not: in two full
+matches (December 2026, about 146,000 packets each way) each one equals the sender's **own** sequence plus a value that
+never changed during the match. No acknowledgement field is known.
 
 Byte 9 of `0xf188` (the group id above) is the high byte of the **server** sequence, which is why it advances once
 per 256 packets. The **upload** game-data message type is not fixed — its first byte varies per match — so upload
 packets are identified by flow (local → the current relay server) rather than by type.
 
-The offset `server_ack − client_sequence` falls behind whenever the engine pauses at its ~120 s sync points to wait
-for a late participant: the on-time client keeps a timing lead that is felt as input delay. The tool reports the gap
-versus the match's least-delayed level (99th percentile of the offset) in sequence slots — one packet at the fixed
+Both sides send one packet per tick, so `server counter − client counter` tells how far the two send clocks have moved
+apart. It changes when one clock pauses and the other does not, typically at the engine's ~120 s sync points and around
+pauses. The tool reports the gap versus the match's best level (99th percentile) in slots — one packet at the fixed
 ~54 pkt/s rate, `1000/54 ≈ 18.5` ms — and milliseconds. It is shown only for client-server matches, and only while
 the decoded client sequence advances at roughly 54 pkt/s; otherwise the fields are assumed wrong (e.g. a game update)
 and the metric self-disables. These masks and offsets are reverse-engineered and unverified by Konami.
