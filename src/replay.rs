@@ -47,6 +47,8 @@ pub struct ReplayOptions {
     pub geo: GeoDb,
     pub max_ping: i64,
     pub show_ip: bool,
+    /// Commands to run on each event (`--hook`), same as live.
+    pub hook: Vec<String>,
     /// Show the overlay window (use with `realtime`).
     pub overlay: Option<crate::overlay::Overlay>,
 }
@@ -90,6 +92,7 @@ pub fn replay(path: &Path, opts: ReplayOptions) -> Result<ReplayResult> {
     let cfg = Config {
         max_ping: opts.max_ping,
         show_ip: opts.show_ip,
+        hook: opts.hook,
         ..Default::default()
     };
     let mut m = Monitor::new(cfg, local_ips, opts.geo, SpeedServers::in_memory());
@@ -426,6 +429,7 @@ mod tests {
             geo: GeoDb::default(),
             max_ping: 120,
             show_ip: false,
+            hook: Vec::new(),
             overlay: None,
         }
     }

@@ -18,6 +18,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::geo::GeoDb;
+use crate::hooks::{Hooks, Val};
 use crate::packet::UdpPacket;
 use crate::speed::{is_speed_port, SpeedServers};
 use crate::util::{
@@ -38,6 +39,8 @@ pub struct Config {
     pub show_ip: bool,
     /// Ring the terminal bell when the input delay or clock drift increases (live play).
     pub sound: bool,
+    /// Commands to run on each event (`--hook`); empty disables hooks.
+    pub hook: Vec<String>,
 }
 
 impl Default for Config {
@@ -48,6 +51,7 @@ impl Default for Config {
             max_ping: 120,
             show_ip: false,
             sound: false,
+            hook: Vec::new(),
         }
     }
 }
@@ -202,6 +206,8 @@ pub struct Monitor {
     p2p_delay_recap_start: Micros,
     /// Full-resolution inter-arrival jitter of the inbound stream (both modes).
     jitter: crate::jitter::Jitter,
+    /// Runs user commands on events (`--hook`); off the capture thread.
+    hooks: Hooks,
     /// Matches finished so far.
     pub finished: Vec<MatchSummary>,
     /// Always-on-top window (`--overlay`).
@@ -210,6 +216,7 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn new(cfg: Config, local_ips: Vec<String>, geo: GeoDb, speed: SpeedServers) -> Self {
+        let hooks = Hooks::new(cfg.hook.clone());
         Self {
             cfg,
             local_ips,
@@ -245,9 +252,30 @@ impl Monitor {
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
             jitter: crate::jitter::Jitter::default(),
+            hooks,
             finished: Vec::new(),
             overlay: None,
         }
+    }
+
+    /// Fire a monitor event to the user's `--hook` command(s), with the current
+    /// match context (mode, remote, port) plus the given fields. No-op unless a
+    /// hook is configured; never blocks the capture thread.
+    fn hook(&self, event: &'static str, ts: Micros, mut fields: Vec<(&'static str, Val)>) {
+        if !self.hooks.enabled() {
+            return;
+        }
+        let i = &self.info;
+        let mut base = vec![
+            (
+                "mode",
+                Val::Str(if i.p2p { "peer-peer" } else { "client-server" }.into()),
+            ),
+            ("remote", Val::Str(i.ip.clone())),
+            ("port", Val::Int(i.port as i64)),
+        ];
+        base.append(&mut fields);
+        self.hooks.fire(event, ts, &base);
     }
 
     /// RFC 1918 addresses are always local (covers a
@@ -715,6 +743,14 @@ impl Monitor {
             fmt_hms(ts)
         ));
         self.draw_status();
+        self.hook(
+            "loss_change",
+            ts,
+            vec![
+                ("loss_pct", Val::Float(rate as f64)),
+                ("prev_pct", Val::Float(prev as f64)),
+            ],
+        );
     }
 
     /// Match header, printed once when a match is detected.
@@ -786,6 +822,11 @@ impl Monitor {
         }
         s.push('\x07');
         out(s);
+        self.hook(
+            "match_start",
+            self.now,
+            vec![("initial_ping_ms", Val::Int(self.info.initial))],
+        );
     }
 
     /// Adds a latency sample to the live graph.
@@ -810,6 +851,7 @@ impl Monitor {
                 fmt_hms(self.now),
                 fmt_ms(ms)
             ));
+            self.hook("ping_spike", self.now, vec![("ping_ms", Val::Int(ms))]);
         }
         self.in_spike = spike;
         self.draw_status();
@@ -854,6 +896,21 @@ impl Monitor {
             let ctx = self.drift_context(ts, delta);
             out(self.delay_change_line(ts, cur, delta, &ctx));
             self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
+            let clean = ctx
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .to_string();
+            self.hook(
+                "delay_change",
+                ts,
+                vec![
+                    ("metric", Val::Str("clock_drift".into())),
+                    ("delta_ms", Val::Int(delta)),
+                    ("current_ms", Val::Int(cur)),
+                    ("context", Val::Str(clean)),
+                ],
+            );
         }
         if self.delay_recap_start == 0 {
             self.delay_recap_start = ts;
@@ -994,6 +1051,11 @@ impl Monitor {
             fmt_hm(ts)
         ));
         self.overlay_flash(Some(crate::overlay::Flash::Sync));
+        self.hook(
+            "sync_window",
+            ts,
+            vec![("pause_ms", Val::Int(pause_ms as i64))],
+        );
     }
 
     fn announce_new(&mut self, ts: Micros, found: &[crate::p2p_delay::Signature]) {
@@ -1003,6 +1065,14 @@ impl Monitor {
                     "  {YELLOW}!{RESET} {} signature: {msg}\n",
                     fmt_hm(ts)
                 ));
+                self.hook(
+                    "signature",
+                    ts,
+                    vec![
+                        ("kind", Val::Str((*kind).to_string())),
+                        ("message", Val::Str(msg.clone())),
+                    ],
+                );
             }
         }
     }
@@ -1084,6 +1154,15 @@ impl Monitor {
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
             out(self.delay_change_line(ts, cur, delta, ""));
             self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
+            self.hook(
+                "delay_change",
+                ts,
+                vec![
+                    ("metric", Val::Str("input_delay".into())),
+                    ("delta_ms", Val::Int(delta)),
+                    ("current_ms", Val::Int(cur)),
+                ],
+            );
         }
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
@@ -1218,6 +1297,33 @@ impl Monitor {
                 fmt_duration(elapsed),
                 i.max_loss
             ));
+            {
+                let peak_ms = if self.delay.valid() {
+                    self.delay.peak_ms()
+                } else if i.p2p && self.p2p_delay.have_delay() {
+                    self.p2p_delay.peak_ms()
+                } else {
+                    0
+                };
+                self.hook(
+                    "match_end",
+                    self.now,
+                    vec![
+                        ("duration_s", Val::Int(elapsed)),
+                        ("ping_avg", Val::Int(i.avg)),
+                        ("ping_min", Val::Int(i.min)),
+                        ("ping_max", Val::Int(i.max)),
+                        ("loss_pct", Val::Float(i.max_loss as f64)),
+                        ("delay_peak_ms", Val::Int(peak_ms)),
+                    ],
+                );
+                let d = self.hooks.dropped();
+                if d > 0 {
+                    out(format!(
+                        "  {DIM}note: {d} hook event(s) dropped - a --hook command could not keep up{RESET}\n"
+                    ));
+                }
+            }
             if self.throughput.have() {
                 let whose = if i.p2p { "opponent" } else { "server" };
                 out(format!(
