@@ -87,14 +87,19 @@ the peak is the time from sending an input to getting it back.
   server was returning the inputs promptly the whole time.
 - Control blocks (packets over 218 bytes, sent during pauses) are left out: their request-reply rhythm is not an echo.
 
-### Peer-to-peer: input delay is the clock gap
+### Peer-to-peer: input delay is the opponent's clock deviation
 
-In peer-to-peer there is no relay and no sync-point accumulation, so input delay is read from the two send clocks: it is
-the **clock gap**, our send-clock phase minus the opponent's (the same value the overlay shows as the clocks line's
-`total`). This is what a gap-steering cheat actually moves, and what the player feels — so the manipulation registers as
-input delay and fires `delay_change`/`clock_gap_change` even when the raw round-trip is flat. Each send clock is its slip
-(`elapsed_time − seq × 18.5 ms`) smoothed as a fast-minus-slow EMA, re-anchored after a real pause (>250 ms gap) so a
-half-time or match boundary is not read as multi-second delay.
+In peer-to-peer there is no relay and no sync-point accumulation, so input delay is read from the **opponent's send
+clock**: how far their game-state stream has been pushed off schedule (their sequence vs our arrival clock), as a
+fast-minus-slow EMA of the slip (`elapsed_time − seq × 18.5 ms`), re-anchored after a real pause (>250 ms gap) so a
+half-time or match boundary is not read as multi-second delay. This is what a gap-steering cheat actually moves and what
+the player feels, so the manipulation registers as input delay and fires `delay_change`/`clock_gap_change` even when the
+raw round-trip is flat.
+
+Our *own* send clock is tracked too (shown on the clocks line) but is deliberately kept out of input delay: it carries
+our local send stutter — menus, pauses, a dropped frame rate — which spikes to several seconds and is not the opponent's
+manipulation. Mixing it in (an earlier `you − opponent` gap) made input delay swing by thousands of milliseconds from
+our own side; input delay is the opponent's clock alone.
 
 The game also exchanges probe/reply packets directly with the opponent; the tool still reads the round-trip net of the
 opponent's reported hold, but that is now kept only for the **spike** and **flat-round-trip** signatures, not shown as
@@ -172,7 +177,7 @@ tallied in the summary. Resyncs are normal engine behaviour in small numbers; a 
 
 | Technique | Peer-to-peer | Client-server |
 |---|---|---|
-| Input delay | **yes** (clock gap: you − opponent) | not measurable; input echo shows how fast inputs come back |
+| Input delay | **yes** (opponent's clock deviation) | not measurable; input echo shows how fast inputs come back |
 | Clock drift | not measured | **yes** |
 | Hold-and-release stream throttling | **yes** (opponent's packets) | relay only — usually hidden |
 | Frame starvation | **yes** | hidden |

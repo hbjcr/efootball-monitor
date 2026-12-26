@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0-beta.10 — 2026-12-26
+
+* **Fix: P2P input delay swung by thousands of ms and didn't match the log.** beta.9 based
+  P2P input delay on the clock gap `you − opponent`, but *our own* send clock (`you`) turned
+  out to carry our local send stutter (menus, pauses, frame-rate dips) and spiked to ±9800 ms
+  — swamping the real signal and making the overlay and the `delay_change` log disagree.
+  Input delay is now the **opponent's send-clock deviation alone** (the induced delay the
+  manipulation actually creates), which on the 2b capture reads a sane −276…+947 ms and is
+  the same value in the overlay and the log. The `GAP`/`clock_gap_change` event is on the same
+  opponent-clock signal. The clocks line still shows both raw clocks (`you`/`opp`) for
+  diagnostics — note `you` is our own send clock and can spike during our pauses.
+
 ## 0.2.0-beta.9 — 2026-12-26
 
 * **Input delay now reflects the manipulation (and logs it).** P2P input delay was the
