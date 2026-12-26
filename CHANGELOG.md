@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0-beta.8 — 2026-12-26
+
+* **The clock gap now flashes as it moves — the live signal of gap-steering.** A
+  gap-steering cheat moves the clock gap (`you − opp/server`, the overlay's `total`) in
+  steps too small to trip `HOLD`/`SYNC`/`SPIKE` (those need gross stream disruption), so
+  during that kind of manipulation nothing flashed except the `MANIP` verdict. A new
+  `GAP ↑`/`GAP ↓` flash fires on each ≥100 ms step of the gap, and a matching
+  `clock_gap_change` hook event carries `delta_ms` and `total_ms`. Now the manipulation is
+  visible as it happens, not just named. (On a real P2P manipulation capture this fired
+  174 times, tracking the gap climbing one-sided.)
+
 ## 0.2.0-beta.7 — 2026-12-26
 
 * **Network manipulation now flashes on the overlay.** Previously the detector only

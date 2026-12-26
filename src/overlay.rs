@@ -76,6 +76,10 @@ pub enum Flash {
     Sync,
     /// Network-manipulation instance: one one-sided clock-gap injection cycle.
     Manip,
+    /// The clock gap (you − opp/server) widened by a step.
+    GapUp,
+    /// The clock gap narrowed by a step (recovered toward even).
+    GapDown,
 }
 
 impl Flash {
@@ -93,6 +97,8 @@ impl Flash {
             Flash::DelayDown | Flash::DriftDown => 0x4ade80, // green
             Flash::Sync => 0x22d3ee,                         // cyan
             Flash::Manip => 0xf87171,                        // red (same as the indicator)
+            Flash::GapUp => 0xf59e0b,                        // amber (gap widening)
+            Flash::GapDown => 0x4ade80,                      // green (gap recovering)
         }
     }
 
@@ -112,6 +118,8 @@ impl Flash {
             Flash::DriftDown => "DRIFT \u{2193}",
             Flash::Sync => "SYNC",
             Flash::Manip => "MANIP",
+            Flash::GapUp => "GAP \u{2191}",
+            Flash::GapDown => "GAP \u{2193}",
         }
     }
 }
