@@ -141,9 +141,9 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line, on its own row: `ping N ms` (network round-trip), packet loss, `input delay N ms` (both modes — the
-  induced clock gap between the two sides, so a manipulation that steers the clock shows here even with a flat ping), and
-  `update holdup N ms`;
+- a stats line, on its own row: `ping N ms` (network round-trip), packet loss, `input delay N ms` (the opponent's
+  send-clock deviation in P2P / the send-clock drift in C-S — the induced delay, so a clock-steering manipulation shows
+  here even with a flat ping), and `update holdup N ms`;
 - a **clocks** line in both modes — `clocks  you +N ms   server +M ms   (total: Z ms)` in client-server,
   `clocks  you +N ms   opp +M ms   (total: Z ms)` in peer-to-peer — showing how far each side's send clock is *currently*
   deviating from its own steady rate (fast EMA minus slow EMA), so each side reads near 0 in calm play and spikes only

@@ -483,16 +483,14 @@ impl Monitor {
         } else if self.delay.valid() {
             self.regulator.sample_level(Some(self.delay.cur_ms()), ts);
         }
-        // Clock-gap change: the same "total" the overlay shows (you − opp/server).
-        // A gap-steering cheat moves this in steps too small to trip HOLD/SYNC/SPIKE,
-        // so without this nothing flashes during that kind of manipulation. Flash and
-        // hook each step change so the gap movement is visible as it happens.
+        // Clock-gap change: the induced delay stepping. A gap-steering cheat moves it in
+        // steps too small to trip HOLD/SYNC/SPIKE, so this flashes/hooks each step so the
+        // movement is visible as it happens. In P2P the signal is the opponent's clock
+        // (same as input delay); our own send clock is local stutter, not the cheat, and
+        // is left out. In C-S it is the client-vs-server drift gap.
         const GAP_STEP_MS: i64 = 100;
         let gap = if self.info.p2p {
-            match (self.p2p_delay.you_slip_ms(), self.p2p_delay.opp_slip_ms()) {
-                (Some(y), Some(o)) => Some(y - o),
-                _ => None,
-            }
+            self.p2p_delay.opp_slip_ms()
         } else {
             match (self.delay.client_slip_ms(), self.delay.server_slip_ms()) {
                 (Some(y), Some(o)) => Some(y - o),
