@@ -352,7 +352,7 @@ impl Monitor {
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
                 // Update holdup (both modes): live windowed inbound dead air.
-                lag_ms: (self.holdup.recent_ms() > 0).then(|| self.holdup.recent_ms()),
+                lag_ms: Some(self.holdup.recent_ms()),
                 kbps_in: self.throughput.in_kbps(),
                 kbps_out: self.throughput.out_kbps(),
                 opp_pkt_b: if i.p2p {

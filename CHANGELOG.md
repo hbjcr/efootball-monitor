@@ -2,11 +2,20 @@
 
 ## 0.2.0-beta.6 — 2026-12-25
 
-* **Overlay layout: the regulation indicator is now readable on its own line.** The
-  ping / loss / input delay / update-holdup stats moved up onto the IP row (same font,
-  right after the IP); the clocks line moved up into the freed row; and the
-  `⟲ REGULATED N× ~Ts` indicator now has its own line, in a clear amber semibold, instead
-  of being crammed onto the end of the clocks line.
+* **Overlay rebuilt for clarity — every readout on its own row, nothing overlapping.**
+  The window is wider (560 px) and each line stands alone, top to bottom: mode header,
+  opponent/server name, IP, the `ping / loss / input delay / update holdup` stats, the
+  clocks line, then the network-manipulation line. This replaces the cramped layout where
+  the indicator ran into the chart legend and the stats were squeezed onto the IP row.
+* **Renamed the live cheat indicator `⟲ REGULATED` → `⚠ NETWORK MANIPULATION`.** It now
+  reads `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` on its own red line — plain
+  language for the same detection (N one-sided injection cycles at a ~T-second cadence),
+  in both modes. The detector itself is unchanged.
+* **`update holdup` is always shown in the overlay** (reads `0 ms` when the inbound stream
+  has no accumulated dead air), instead of appearing only once holdup built up.
+* **Clocks line now shows the net gap.** `clocks you +X ms   opp/server +Y ms` gains
+  `(total: Z ms)` at the end, where `Z = you − opp/server` — the one-sided lead/lag the two
+  motion gauges net out to.
 
 ## 0.2.0-beta.5 — 2026-12-25
 

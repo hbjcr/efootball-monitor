@@ -187,10 +187,13 @@ pub fn lines(s: &Status) -> [String; 6] {
                 Some(ms) => format!("{ms} ms"),
                 None => "-- ms".to_string(),
             };
-            let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
-            if let Some(ms) = lag_ms {
-                stats.push_str(&format!("   update holdup {ms} ms"));
-            }
+            // Update holdup is always shown (a permanent readout like input delay),
+            // reading 0 ms when the inbound stream has no accumulated dead air.
+            let hold = lag_ms.unwrap_or(0);
+            let stats = format!(
+                "{lat}   {loss:.1}% loss   {} {d}   update holdup {hold} ms",
+                delay_label(*p2p)
+            );
             // Send rates moved to the chart legend (down/up with live values), so
             // the stats line stays short enough not to clip. Opponent packet size
             // is still reported in the terminal recap/summary, not the overlay.
@@ -203,18 +206,25 @@ pub fn lines(s: &Status) -> [String; 6] {
             let clocks = match (clk_cli_ms, clk_srv_ms) {
                 (Some(c), Some(s)) => {
                     let other = if *p2p { "opp" } else { "server" };
-                    format!("clocks   you {c:+} ms    {other} {s:+} ms")
+                    // "total" is the net gap between the two clocks (you − other):
+                    // the one-sided lead/lag the motion gauges net out to.
+                    let total = c - s;
+                    format!("clocks   you {c:+} ms    {other} {s:+} ms   (total: {total:+} ms)")
                 }
                 _ => String::new(),
             };
-            // Live clock-regulation indicator: its own line (readable), once a few
-            // one-sided sawtooth/ratchet cycles have accrued. Pattern, not verdict.
-            let regulated = if *reg_cycles >= REG_LIVE_MIN {
-                format!("⟲ REGULATED {reg_cycles}× ~{}s", reg_period_ms / 1000)
+            // Live network-manipulation indicator: its own line (readable), once a
+            // few one-sided sawtooth/ratchet cycles have accrued. "instances" = the
+            // injection cycles counted; "~Ts intervals" = their cadence.
+            let manip = if *reg_cycles >= REG_LIVE_MIN {
+                format!(
+                    "⚠ NETWORK MANIPULATION: {reg_cycles} instances, ~{}s intervals",
+                    reg_period_ms / 1000
+                )
             } else {
                 String::new()
             };
-            [head, who, ipline, stats, clocks, regulated]
+            [head, who, ipline, stats, clocks, manip]
         }
     }
 }
@@ -278,16 +288,18 @@ mod win {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    const WIDTH: i32 = 496;
-    const HEIGHT: i32 = 262;
+    const WIDTH: i32 = 560;
+    const HEIGHT: i32 = 300;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
     const FADE_MS: u128 = 2600;
     /// Send-rate chart geometry and history length (one sample per second).
     /// CHART_L leaves a left gutter for the speed (KB/s) axis labels; the row
-    /// below CHART_BOT holds the time axis labels.
-    const CHART_TOP: i32 = 128;
-    const CHART_BOT: i32 = 196;
+    /// below CHART_BOT holds the time axis labels. CHART_TOP sits below the
+    /// text block (header, name, IP, stats, clocks, manipulation line) and its
+    /// legend row (CHART_TOP-18).
+    const CHART_TOP: i32 = 196;
+    const CHART_BOT: i32 = 258;
     const CHART_L: i32 = 44;
     const CHART_R: i32 = WIDTH - 16;
     const CHART_MAX: usize = 240; // ~4 min of 1 Hz samples
@@ -745,45 +757,42 @@ mod win {
         SetBkMode(hdc, TRANSPARENT as _);
         let small = font(16, FW_SEMIBOLD as i32);
         let big = font(26, FW_BOLD as i32);
-        let [head, area, ip, stats, clocks, regulated] = lines(&status);
-        text(hdc, 18, 8, &head, small, 0x9ca3af);
-        text(hdc, 18, 30, &area, big, 0xf9fafb);
-        // IP, with the stats (ping / loss / input delay / update holdup) on the SAME
-        // row, right after it, in the same font — freeing the rows below for clocks
-        // and the regulation indicator.
+        let [head, area, ip, stats, clocks, manip] = lines(&status);
+        // Each readout on its own row, top to bottom, sized so nothing overlaps or
+        // clips in either mode: header, name (large), IP, stats, clocks, then the
+        // network-manipulation line. The send-rate chart sits below.
+        text(hdc, 18, 10, &head, small, 0x9ca3af);
+        text(hdc, 18, 32, &area, big, 0xf9fafb);
         if !ip.is_empty() {
-            text(hdc, 18, 66, &ip, small, 0x9ca3af);
+            text(hdc, 18, 70, &ip, small, 0x9ca3af);
         }
         if !stats.is_empty() {
-            let x = if ip.is_empty() {
-                18
-            } else {
-                18 + text_w(hdc, &ip, small) + 22
-            };
             let c = if latency > 0 { accent } else { 0x9ca3af };
-            text(hdc, x, 66, &stats, small, c);
+            text(hdc, 18, 96, &stats, small, c);
         }
         DeleteObject(small as _);
         DeleteObject(big as _);
 
-        // Send clocks, moved up to where the stats used to be. Dim line on the left,
-        // clear of the chart legend on the right.
+        // Side-by-side send clocks: dim line on the left, clear of the chart legend.
         if !clocks.is_empty() {
             let cf = font(13, FW_NORMAL as i32);
-            text(hdc, 18, 90, &clocks, cf, 0x9ca3af);
+            text(hdc, 18, 122, &clocks, cf, 0x9ca3af);
             DeleteObject(cf as _);
         }
 
-        // Clock-regulation indicator on its own line, readable: amber, semibold.
-        if !regulated.is_empty() {
+        // Network-manipulation indicator on its own line, readable: red, semibold.
+        if !manip.is_empty() {
             let rf = font(15, FW_SEMIBOLD as i32);
-            text(hdc, 18, 110, &regulated, rf, 0xf59e0b);
+            text(hdc, 18, 146, &manip, rf, 0xf87171);
             DeleteObject(rf as _);
         }
 
-        // Version, dim, up next to the "efootball-monitor" title line.
+        // Version, dim, bottom-right — clear of long provider headers up top and of
+        // the event flashes on the bottom-left.
         let tiny = font(12, FW_NORMAL as i32);
-        text(hdc, WIDTH - 100, 11, &format!("v{VERSION}"), tiny, 0x6b7280);
+        let vs = format!("v{VERSION}");
+        let vw = text_w(hdc, &vs, tiny);
+        text(hdc, WIDTH - vw - 12, HEIGHT - 20, &vs, tiny, 0x6b7280);
         DeleteObject(tiny as _);
 
         // Send-rate sparkline (download + upload KB/s over recent history).
@@ -799,7 +808,7 @@ mod win {
             let now = Instant::now();
             let nfont = font(14, FW_SEMIBOLD as i32);
             let y = HEIGHT - 22;
-            let mut x = 18;
+            let mut x = 18i32;
             for (t, kind) in ev.iter().rev() {
                 let age = now.duration_since(*t).as_millis() as f32 / FADE_MS as f32;
                 if age >= 1.0 {
@@ -809,7 +818,7 @@ mod win {
                 let label = kind.label();
                 text(hdc, x, y, label, nfont, col);
                 x += label.len() as i32 * 9 + 16;
-                if x > WIDTH - 90 {
+                if x > WIDTH - 150 {
                     break;
                 }
             }
@@ -849,7 +858,7 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "ping 182 ms   2.5% loss   input delay -- ms".to_string(),
+                "ping 182 ms   2.5% loss   input delay -- ms   update holdup 0 ms".to_string(),
                 String::new(),
                 String::new(),
             ]
@@ -880,7 +889,7 @@ mod tests {
         };
         assert_eq!(
             lines(&s)[3],
-            "ping 42 ms   0.0% loss   input delay 519 ms".to_string()
+            "ping 42 ms   0.0% loss   input delay 519 ms   update holdup 0 ms".to_string()
         );
     }
 
@@ -937,7 +946,10 @@ mod tests {
             reg_period_ms: 0,
         };
         // Same clocks line as client-server, but labelled "opp" instead of "server".
-        assert_eq!(lines(&s)[4], "clocks   you +2022 ms    opp +1898 ms");
+        assert_eq!(
+            lines(&s)[4],
+            "clocks   you +2022 ms    opp +1898 ms   (total: +124 ms)"
+        );
         // No regulation indicator until enough cycles accrue.
         assert_eq!(lines(&s)[5], "");
     }
@@ -964,8 +976,8 @@ mod tests {
         };
         let l = lines(&s);
         // Clocks stay clean; the regulation indicator is on its own line (readable).
-        assert_eq!(l[4], "clocks   you -170 ms    opp +3 ms");
-        assert_eq!(l[5], "⟲ REGULATED 8× ~31s");
+        assert_eq!(l[4], "clocks   you -170 ms    opp +3 ms   (total: -173 ms)");
+        assert_eq!(l[5], "⚠ NETWORK MANIPULATION: 8 instances, ~31s intervals");
     }
 
     #[test]
@@ -1000,7 +1012,10 @@ mod tests {
             !stats.contains("opp"),
             "opponent packet size must not be on the overlay stats line: {stats}"
         );
-        assert_eq!(stats, "ping 24 ms   0.0% loss   input delay 24 ms");
+        assert_eq!(
+            stats,
+            "ping 24 ms   0.0% loss   input delay 24 ms   update holdup 0 ms"
+        );
     }
 
     #[test]

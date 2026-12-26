@@ -141,22 +141,24 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line: `ping N ms`, packet loss, `input delay N ms` (peer-to-peer) or `clock drift N ms` (client-server);
-- a **clocks** line in both modes — `clocks  you +N ms   server +M ms` in client-server, `clocks  you +N ms   opp +M ms`
-  in peer-to-peer — showing how far each side's send clock is *currently* deviating from its own steady rate (fast EMA
-  minus slow EMA), so each side reads near 0 in calm play and spikes only while that clock is actually moving — a live
-  movement gauge, not a since-kickoff running total. In P2P `you` comes from your own outbound sequence vs your transmit
-  clock and `opp` from the opponent's inbound sequence vs arrival, surfacing a client that falls behind in simulation
-  time (the P2P analogue of client-server clock drift);
-and `update holdup N ms` (both modes) — accumulated dead air in the stream you receive (the opponent in P2P, the relay
-  download in C-S): time the other side's game-state updates failed to arrive on schedule, in the last 15 seconds (the
-  match-cumulative total is kept for the summary). It is a continuity measure, not latency and not input delay;
-- a **clock-regulation indicator** — `⟲ REGULATED N× ~Ts` — appears next to the clocks once several one-sided
-  sawtooth/ratchet cycles have accrued, showing the cycle count and median period. It flags an automated controller
-  that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a setpoint. The match summary
-  reports the same with full evidence and, when strictly confirmed, calls it out as confirmed automated manipulation —
-  the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle cannot come from a normal
-  connection or an engine resync;
+- a stats line, on its own row: `ping N ms`, packet loss, `input delay N ms` (both modes), and `update holdup N ms`;
+- a **clocks** line in both modes — `clocks  you +N ms   server +M ms   (total: Z ms)` in client-server,
+  `clocks  you +N ms   opp +M ms   (total: Z ms)` in peer-to-peer — showing how far each side's send clock is *currently*
+  deviating from its own steady rate (fast EMA minus slow EMA), so each side reads near 0 in calm play and spikes only
+  while that clock is actually moving — a live movement gauge, not a since-kickoff running total. `(total: Z ms)` is the
+  net gap, `you − opp/server`, the one-sided lead/lag the two gauges net out to. In P2P `you` comes from your own outbound
+  sequence vs your transmit clock and `opp` from the opponent's inbound sequence vs arrival, surfacing a client that falls
+  behind in simulation time (the P2P analogue of client-server clock drift);
+- `update holdup N ms` (both modes, always shown — `0 ms` when the inbound stream has no accumulated dead air) —
+  dead air in the stream you receive (the opponent in P2P, the relay download in C-S): time the other side's game-state
+  updates failed to arrive on schedule, in the last 15 seconds (the match-cumulative total is kept for the summary). It is
+  a continuity measure, not latency and not input delay;
+- a **network-manipulation indicator** — `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` — appears on its own red
+  line once several one-sided sawtooth/ratchet cycles have accrued, showing the cycle count and median cadence. It flags
+  an automated controller that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a
+  setpoint. The match summary reports the same with full evidence and, when strictly confirmed, calls it out as confirmed
+  automated manipulation — the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle
+  cannot come from a normal connection or an engine resync;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
