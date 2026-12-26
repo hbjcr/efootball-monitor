@@ -74,6 +74,8 @@ pub enum Flash {
     DriftDown,
     /// Engine sync/resync window: the stream paused then caught up in a burst.
     Sync,
+    /// Network-manipulation instance: one one-sided clock-gap injection cycle.
+    Manip,
 }
 
 impl Flash {
@@ -90,6 +92,7 @@ impl Flash {
             Flash::DelayUp | Flash::DriftUp => 0xf87171,     // red
             Flash::DelayDown | Flash::DriftDown => 0x4ade80, // green
             Flash::Sync => 0x22d3ee,                         // cyan
+            Flash::Manip => 0xf87171,                        // red (same as the indicator)
         }
     }
 
@@ -108,6 +111,7 @@ impl Flash {
             Flash::DriftUp => "DRIFT \u{2191}",
             Flash::DriftDown => "DRIFT \u{2193}",
             Flash::Sync => "SYNC",
+            Flash::Manip => "MANIP",
         }
     }
 }
@@ -275,6 +279,20 @@ impl Overlay {
         #[cfg(not(windows))]
         let _ = kind;
     }
+
+    /// Fire one of every flash kind, to confirm the event strip renders (--overlay-selftest).
+    pub fn selftest(&self) {
+        for k in [
+            Flash::Hold,
+            Flash::Starve,
+            Flash::Spike,
+            Flash::Bunch,
+            Flash::Sync,
+            Flash::Manip,
+        ] {
+            self.flash(k);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -292,7 +310,7 @@ mod win {
     const HEIGHT: i32 = 300;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
-    const FADE_MS: u128 = 2600;
+    const FADE_MS: u128 = 4500;
     /// Send-rate chart geometry and history length (one sample per second).
     /// CHART_L leaves a left gutter for the speed (KB/s) axis labels; the row
     /// below CHART_BOT holds the time axis labels. CHART_TOP sits below the
@@ -806,15 +824,17 @@ mod win {
         let ev = EVENTS.lock().unwrap().clone();
         if !ev.is_empty() {
             let now = Instant::now();
-            let nfont = font(14, FW_SEMIBOLD as i32);
-            let y = HEIGHT - 22;
+            let nfont = font(16, FW_BOLD as i32);
+            let y = HEIGHT - 24;
             let mut x = 18i32;
             for (t, kind) in ev.iter().rev() {
                 let age = now.duration_since(*t).as_millis() as f32 / FADE_MS as f32;
                 if age >= 1.0 {
                     continue;
                 }
-                let col = blend(kind.rgb(), 0x111827, age * 0.85);
+                // Stay near full brightness for most of the life, then fade at the end,
+                // so a flash is easy to catch mid-match instead of dimming immediately.
+                let col = blend(kind.rgb(), 0x111827, (age * 1.6 - 0.6).clamp(0.0, 0.8));
                 let label = kind.label();
                 text(hdc, x, y, label, nfont, col);
                 x += label.len() as i32 * 9 + 16;
