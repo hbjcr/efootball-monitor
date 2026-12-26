@@ -348,12 +348,15 @@ impl P2pDelay {
     /// flat. The probe round-trip is kept only for the spike / flat-line signatures.
     /// `None` until both send clocks have settled.
     fn refresh_delay(&mut self) {
-        if let (Some(y), Some(o)) = (self.you_phase.ms(), self.opp_phase.ms()) {
-            self.cur_delay_ms = y - o;
+        // Input delay = the opponent's send-clock deviation: how far their game-state
+        // stream has been pushed off schedule (their seq vs our arrival clock). That is
+        // the induced delay the manipulation creates and the player feels. Our own send
+        // clock (you_phase) is deliberately NOT used here: it carries our local send
+        // stutter (menus/pauses) that spikes to several seconds and is not the opponent's
+        // manipulation. you_phase stays for the clocks line and diagnostics.
+        if let Some(o) = self.opp_phase.ms() {
+            self.cur_delay_ms = o;
             self.have_delay = true;
-            // The resync ceiling is ~1.5 s, so a gap past ~2 s is a phase discontinuity
-            // (a pause/seq reset at a half or match boundary), not real delay — keep it
-            // out of the reported peak.
             if self.cur_delay_ms.abs() <= 2000 {
                 self.peak_ms = self.peak_ms.max(self.cur_delay_ms.abs());
             }
@@ -728,10 +731,10 @@ mod tests {
     }
 
     #[test]
-    fn input_delay_is_clock_gap_and_reflects_a_stall() {
-        // Input delay is the induced clock gap (us − opponent), not the probe
-        // round-trip — so a gap-steering manipulation registers as input delay even
-        // with a flat round-trip, and the delay-change detector can fire on it.
+    fn input_delay_tracks_opponent_clock_and_reflects_a_stall() {
+        // Input delay is the opponent's send-clock deviation (not the probe round-trip,
+        // and not our own noisy send clock) — so a gap-steering manipulation registers as
+        // input delay even with a flat round-trip, and the delay-change detector fires.
         let mut d = P2pDelay::new();
         d.reset(true);
         let slot_us = |i: i64| (i as f64 * (1000.0 / 54.0) * 1000.0) as Micros;
