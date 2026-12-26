@@ -380,7 +380,8 @@ them to Logstash/Elasticsearch, raise a notification, or trigger anything else. 
 | `ping_spike` | ping crossed `--max-ping` | `ping_ms` |
 | `signature` | a network-manipulation signature was detected | `kind`, `message` |
 | `clock_gap_change` | the clock gap (`you − opp/server`, the overlay's `total`) stepped by ≥100 ms | `delta_ms` (signed), `total_ms` |
-| `regulation` | clock-regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
+| `slip` | one or more SLIP packets occurred (a sequence that stalled/jumped vs the clock); coalesced to at most one per second | `total` (match SLIP count so far) |
+| `network_manipulation` | clock regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
 | `match_end` | the match ended (≥ 60 s) | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
 
 Every event also carries: `event`, `time` (HH:MM:SS), `t_us` (capture time in microseconds), `mode`

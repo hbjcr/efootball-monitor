@@ -836,6 +836,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_is_not_a_slip() {
+        // A real stream pause / resync (large gap) re-anchors the phase and must not
+        // register as a SLIP (which is sub-pause seq-vs-clock steering).
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        let us = |i: i64| (i as f64 * (1000.0 / 54.0) * 1000.0) as Micros;
+        for i in 0..10i64 {
+            d.on_in(&game(i as u16), us(i));
+            let _ = d.took_slip();
+        }
+        // 2 s pause, then the stream resumes with the sequence continuing.
+        d.on_in(&game(10), us(9) + 2_000_000);
+        assert!(
+            !d.took_slip(),
+            "a pause/resync must not be counted as a SLIP"
+        );
+    }
+
+    #[test]
     fn clean_match_names_no_cheats() {
         let r = P2pReport {
             holds: 1,

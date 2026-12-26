@@ -206,6 +206,9 @@ pub struct Monitor {
     regulator: crate::regulator::Regulator,
     /// Last match-second the regulator was sampled (steady ~1 Hz).
     last_reg_s: i64,
+    /// Second of the last SLIP hook, so the per-packet SLIP event is coalesced to at
+    /// most one hook per second and cannot flood the hook worker.
+    last_slip_hook_s: i64,
     /// Whether the regulation call-out has been announced live this match (once).
     reg_announced: bool,
     /// Cycle count already flashed on the overlay, so each new instance flashes once.
@@ -264,6 +267,7 @@ impl Monitor {
             holdup: crate::holdup::Holdup::default(),
             regulator: crate::regulator::Regulator::default(),
             last_reg_s: 0,
+            last_slip_hook_s: 0,
             reg_announced: false,
             reg_flashed_cycles: 0,
             last_gap_ms: None,
@@ -527,7 +531,7 @@ impl Monitor {
                 self.regulator.period_ms() / 1000,
             ));
             self.hook(
-                "regulation",
+                "network_manipulation",
                 ts,
                 vec![
                     ("shape", Val::Str(shape.into())),
@@ -794,6 +798,7 @@ impl Monitor {
             self.holdup.reset(); // both modes
             self.regulator.reset(true); // both modes
             self.last_reg_s = 0;
+            self.last_slip_hook_s = 0;
             self.reg_announced = false;
             self.reg_flashed_cycles = 0;
             self.last_gap_ms = None;
@@ -1286,6 +1291,17 @@ impl Monitor {
         // gap-steering signature, so it can coincide with (or occur without) a HOLD.
         if self.p2p_delay.took_slip() {
             self.overlay_flash(Some(crate::overlay::Flash::Slip));
+            // Coalesce the SLIP hook to at most once per second (the flash is per packet)
+            // so a dense run of slips can't flood the hook worker and drop match_end.
+            let sec = ts / 1_000_000;
+            if sec != self.last_slip_hook_s {
+                self.last_slip_hook_s = sec;
+                self.hook(
+                    "slip",
+                    ts,
+                    vec![("total", Val::Int(self.p2p_delay.slip_count() as i64))],
+                );
+            }
         }
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
             out(self.delay_change_line(ts, cur, delta, ""));

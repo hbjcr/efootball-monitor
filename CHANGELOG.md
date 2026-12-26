@@ -13,7 +13,11 @@
 * **New `SLIP` event.** A packet whose sequence stalls or jumps relative to the clock —
   the opponent holding frames then releasing them — is the per-packet gap-steering
   signature (`arrival_gap − seq_advance × 18.5 ms` beyond 40 ms), distinct from a late
-  inter-arrival (`HOLD`). It flashes `SLIP` on the overlay and is counted in the summary.
+  inter-arrival (`HOLD`). It flashes `SLIP` on the overlay, is counted in the summary, and
+  raises a `slip` hook event (coalesced to at most one per second so it can't flood hooks).
+* **Renamed the `regulation` hook event to `network_manipulation`** to match the overlay
+  and summary wording. Same fields (`shape`, `cycles`, `period_ms`, `floor_ms`, `amp_ms`,
+  `drives`); it still fires the moment manipulation is confirmed.
 * **`update holdup` is single-source.** The P2P per-minute recap used a separate stall
   counter from the overlay and summary; all three now read the shared `Holdup` tracker, so
   the number is consistent everywhere.
