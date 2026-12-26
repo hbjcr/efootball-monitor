@@ -163,8 +163,7 @@ hide it until the next match). It shows, top to bottom:
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
 - live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `MANIP` (a
-  network-manipulation instance), a detected signature — pop up as they happen. Run with `--overlay-selftest` to fire one
-  of every flash at startup and confirm the strip renders.
+  network-manipulation instance), a detected signature — pop up briefly as they happen.
 
 The chart history resets at the start of each match.
 

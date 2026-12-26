@@ -279,20 +279,6 @@ impl Overlay {
         #[cfg(not(windows))]
         let _ = kind;
     }
-
-    /// Fire one of every flash kind, to confirm the event strip renders (--overlay-selftest).
-    pub fn selftest(&self) {
-        for k in [
-            Flash::Hold,
-            Flash::Starve,
-            Flash::Spike,
-            Flash::Bunch,
-            Flash::Sync,
-            Flash::Manip,
-        ] {
-            self.flash(k);
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -310,7 +296,7 @@ mod win {
     const HEIGHT: i32 = 300;
     const WM_STATUS: u32 = WM_APP + 1;
     /// How long an event notification stays up before it fades out (ms).
-    const FADE_MS: u128 = 4500;
+    const FADE_MS: u128 = 2600;
     /// Send-rate chart geometry and history length (one sample per second).
     /// CHART_L leaves a left gutter for the speed (KB/s) axis labels; the row
     /// below CHART_BOT holds the time axis labels. CHART_TOP sits below the
@@ -824,17 +810,15 @@ mod win {
         let ev = EVENTS.lock().unwrap().clone();
         if !ev.is_empty() {
             let now = Instant::now();
-            let nfont = font(16, FW_BOLD as i32);
-            let y = HEIGHT - 24;
+            let nfont = font(14, FW_SEMIBOLD as i32);
+            let y = HEIGHT - 22;
             let mut x = 18i32;
             for (t, kind) in ev.iter().rev() {
                 let age = now.duration_since(*t).as_millis() as f32 / FADE_MS as f32;
                 if age >= 1.0 {
                     continue;
                 }
-                // Stay near full brightness for most of the life, then fade at the end,
-                // so a flash is easy to catch mid-match instead of dimming immediately.
-                let col = blend(kind.rgb(), 0x111827, (age * 1.6 - 0.6).clamp(0.0, 0.8));
+                let col = blend(kind.rgb(), 0x111827, age * 0.85);
                 let label = kind.label();
                 text(hdc, x, y, label, nfont, col);
                 x += label.len() as i32 * 9 + 16;

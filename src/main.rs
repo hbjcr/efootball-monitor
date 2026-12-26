@@ -76,9 +76,6 @@ struct DisplayArgs {
     /// Example: --hook 'curl -s localhost:9600 --data-binary @-'
     #[arg(long, global = true, value_name = "CMD")]
     hook: Vec<String>,
-    /// Fire one of every overlay flash at startup, to confirm the event strip renders.
-    #[arg(long, global = true)]
-    overlay_selftest: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -380,11 +377,6 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
     let mut mon = Monitor::new(cfg, local_ips, geo, speed);
     if !args.no_overlay {
         mon.overlay = overlay::Overlay::start();
-        if display.overlay_selftest {
-            if let Some(o) = &mon.overlay {
-                o.selftest();
-            }
-        }
     }
     let mon = Arc::new(Mutex::new(mon));
 
