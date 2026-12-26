@@ -22,13 +22,14 @@
 
 use crate::overlay::Flash;
 use crate::util::Micros;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const SMOOTH: usize = 12; // probes arrive ~every 5 s; smooth a few
 const STALL_MS: i64 = 70; // inbound arrival gap counted as a hold/stall
 const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burst
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
+const LAG_WINDOW_US: Micros = 15_000_000; // overlay lag = stall time in the last 15 s (a live gauge)
 const MAX_OUTSTANDING: usize = 256;
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
@@ -201,6 +202,10 @@ pub struct P2pDelay {
     m_dups: u32,
     m_reorder: u32,
     cum_stall_ms: i64,
+    // overlay lag: (ts, excess_ms) of recent stalls, pruned to the last LAG_WINDOW_US,
+    // so the overlay reading rises during a throttle burst and falls back as it clears.
+    recent_stalls: VecDeque<(Micros, i64)>,
+    recent_stall_ms: i64,
     m_worst_loss: f32,
     m_lag_switch: bool,
     m_baseline: i64,
@@ -260,6 +265,8 @@ impl P2pDelay {
             m_dups: 0,
             m_reorder: 0,
             cum_stall_ms: 0,
+            recent_stalls: VecDeque::new(),
+            recent_stall_ms: 0,
             m_worst_loss: 0.0,
             m_lag_switch: false,
             m_baseline: i64::MAX,
@@ -338,8 +345,31 @@ impl P2pDelay {
         self.peak_ms
     }
     /// Accumulated lag this match: total inbound stall time beyond one frame, in ms.
+    /// Monotonic — a lifetime total for the match summary, not the live overlay.
     pub fn cum_stall_ms(&self) -> i64 {
         self.cum_stall_ms
+    }
+
+    /// Live overlay lag: inbound stall time within the last [`LAG_WINDOW_US`], in ms.
+    /// Rises during a throttle burst and falls back toward 0 as clean packets arrive,
+    /// so it reads like real lag (a speedometer) rather than a running total.
+    pub fn recent_stall_ms(&self) -> i64 {
+        self.recent_stall_ms
+    }
+
+    /// Drop recent stalls older than the window and keep the windowed sum in step.
+    fn prune_recent_stalls(&mut self, now: Micros) {
+        while let Some(&(ts, ms)) = self.recent_stalls.front() {
+            if now - ts > LAG_WINDOW_US {
+                self.recent_stalls.pop_front();
+                self.recent_stall_ms -= ms;
+            } else {
+                break;
+            }
+        }
+        if self.recent_stall_ms < 0 {
+            self.recent_stall_ms = 0;
+        }
     }
     /// Timestamp of the most recent disruption (hold/starve/spike), if any.
     pub fn last_event(&self) -> Option<Micros> {
@@ -463,12 +493,18 @@ impl P2pDelay {
                 flash = Some(Flash::Reorder);
             }
         }
+        // Age out stalls older than the window on every inbound packet, so the
+        // overlay lag falls back toward 0 while clean packets keep arriving.
+        self.prune_recent_stalls(ts);
         if let Some(prev) = self.last_in_ts {
             let gap_ms = (ts - prev) / 1000;
             if gap_ms > STALL_MS {
                 self.p_holds += 1;
                 self.m_holds += 1;
-                self.cum_stall_ms += (gap_ms - NOMINAL_MS).max(0);
+                let excess = (gap_ms - NOMINAL_MS).max(0);
+                self.cum_stall_ms += excess;
+                self.recent_stalls.push_back((ts, excess));
+                self.recent_stall_ms += excess;
                 self.just_held = true;
                 self.last_event = Some(ts);
                 flash = Some(Flash::Hold);
@@ -681,6 +717,49 @@ mod tests {
         // 120 ms arrival gap => a hold; lag counted is the excess over one frame.
         d.on_in(&game(1), 120_000);
         assert_eq!(d.cum_stall_ms(), 120 - NOMINAL_MS);
+    }
+
+    #[test]
+    fn overlay_lag_rises_and_decays_within_window() {
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        let mut seq = 0u16;
+        let mut send = |d: &mut P2pDelay, ts: Micros| {
+            d.on_in(&game(seq), ts);
+            seq = seq.wrapping_add(1);
+        };
+        send(&mut d, 0);
+        // A 120 ms hold: windowed lag jumps by the same excess as the cumulative total.
+        let hold_ts: Micros = 120_000;
+        send(&mut d, hold_ts);
+        let excess = 120 - NOMINAL_MS;
+        assert_eq!(d.recent_stall_ms(), excess, "windowed lag rises on a stall");
+        assert_eq!(d.cum_stall_ms(), excess);
+
+        // Clean packets (60 ms apart, below the 70 ms stall threshold) that still fall
+        // inside the window: cumulative holds, windowed stays put.
+        let mut ts = hold_ts;
+        while ts < hold_ts + LAG_WINDOW_US {
+            ts += 60_000;
+            send(&mut d, ts);
+        }
+        assert_eq!(
+            d.recent_stall_ms(),
+            excess,
+            "windowed lag holds while in window"
+        );
+        assert_eq!(d.cum_stall_ms(), excess);
+
+        // One more clean packet, now past the window: the old stall ages out, windowed
+        // falls to 0; cumulative is untouched (it is the lifetime total for the summary).
+        ts += 60_000;
+        send(&mut d, ts);
+        assert_eq!(
+            d.recent_stall_ms(),
+            0,
+            "windowed lag decays after the window"
+        );
+        assert_eq!(d.cum_stall_ms(), excess, "cumulative lag never falls");
     }
 
     #[test]

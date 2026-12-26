@@ -339,8 +339,8 @@ impl Monitor {
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
-                lag_ms: if i.p2p && self.p2p_delay.cum_stall_ms() > 0 {
-                    Some(self.p2p_delay.cum_stall_ms())
+                lag_ms: if i.p2p && self.p2p_delay.recent_stall_ms() > 0 {
+                    Some(self.p2p_delay.recent_stall_ms())
                 } else {
                     None
                 },

@@ -145,7 +145,8 @@ hide it until the next match). It shows, top to bottom:
 - in client-server, a **clocks** line — `clocks  you +N ms   server +M ms` — showing how far each side's send clock is
   *currently* deviating from its own steady rate (fast EMA minus slow EMA), so each side reads near 0 in calm play and
   spikes only while that clock is actually moving — it is a live movement gauge, not a since-kickoff running total;
-and `lag N ms` when accumulated lag is being tracked;
+and, in peer-to-peer, `lag N ms` — the inbound stall time in the last 15 seconds, a live gauge that rises during a
+  throttle burst and falls back as the stream clears (the match-cumulative total is kept for the summary);
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.

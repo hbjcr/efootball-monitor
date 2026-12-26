@@ -186,9 +186,10 @@ pub fn lines(s: &Status) -> [String; 5] {
             // the stats line stays short enough not to clip. Opponent packet size
             // is still reported in the terminal recap/summary, not the overlay.
             let _ = (kbps_in, kbps_out, opp_pkt_b);
-            // Side-by-side send clocks (client-server): a steady clock stays near
-            // 0; a clock that paused reads positive. The gap between them is the
-            // drift. "+N" so the sign is explicit.
+            // Side-by-side send clocks (client-server): each side's *current*
+            // deviation from its own steady rate (a live movement gauge), so both
+            // read near 0 in calm play and spike only while that clock is moving.
+            // "+N" so the sign is explicit.
             let clocks = match (clk_cli_ms, clk_srv_ms) {
                 (Some(c), Some(s)) if !*p2p => {
                     format!("clocks   you {c:+} ms    server {s:+} ms")

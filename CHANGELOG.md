@@ -9,8 +9,15 @@
   case where the clocks read e.g. `you +2642 ms / server +985 ms` while `clock drift` was `0 ms`: those large numbers
   were accumulated slip, not a live divergence. `clock drift` is unchanged — it remains the accumulated divergence from
   the match's best moment; the clocks line is now the instantaneous rate of change behind it.
-* **New: P2P accumulated lag is shown in milliseconds.** The overlay, per-minute recap (`lag N ms`) and match summary
-  (`lag N ms (match)`) now print lag in ms instead of `X.Xs`, matching the units used everywhere else.
+* **Fix: the overlay `lag` reading is now a live gauge, not a running total.** On the overlay, P2P `lag` is now the
+  inbound stall time within the **last 15 seconds**, so it rises during a throttle burst and falls back toward 0 as
+  clean packets arrive — like real lag. It previously showed the match-cumulative stall, which could only ever climb
+  (an odometer on a dashboard). The cumulative total is retained for the per-minute recap and match summary
+  (`lag N ms (match)`), where a lifetime total is what you want. This makes **every overlay stat a live gauge** —
+  ping, loss (per-group), clock drift, input delay, send rates, the clocks line and now lag all rise and fall with
+  current conditions; cumulative figures live only in the summary.
+* **New: lag is shown in milliseconds** (overlay, recap and summary) instead of `X.Xs`, matching the units used
+  everywhere else.
 * **Change: the match-summary line is highlighted** (bold green) so it stands out from the per-minute recap above it.
 * **Change: the drift-change beep now fires on reductions too.** With `--sound`, the overlay beeps when clock drift (or
   input delay) *falls*, not only when it rises, so you hear recoveries as well as spikes.
