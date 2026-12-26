@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0-beta.9 — 2026-12-26
+
+* **Input delay now reflects the manipulation (and logs it).** P2P input delay was the
+  probe round-trip, which a gap-steering cheat doesn't touch — so it sat flat (~90 ms)
+  through an attack and never produced a `delay_change` log entry. Input delay is now the
+  induced **clock gap** (our send clock − the opponent's — the same value as the clocks
+  line's `total`), so it climbs with the manipulation and the delay-change detector fires
+  throughout. On a real P2P manipulation capture this took `delay_change` from 2 events to
+  ~85, tracking the gap up to ~1.2 s and back (the sawtooth). The probe round-trip is kept
+  internally for the spike / flat-line signatures; `ping` still shows network latency.
+* **New `SLIP` event.** A packet whose sequence stalls or jumps relative to the clock —
+  the opponent holding frames then releasing them — is the per-packet gap-steering
+  signature (`arrival_gap − seq_advance × 18.5 ms` beyond 40 ms), distinct from a late
+  inter-arrival (`HOLD`). It flashes `SLIP` on the overlay and is counted in the summary.
+* **`update holdup` is single-source.** The P2P per-minute recap used a separate stall
+  counter from the overlay and summary; all three now read the shared `Holdup` tracker, so
+  the number is consistent everywhere.
+* **Phase re-anchoring at pauses.** A real stream pause/resync (inbound or outbound gap
+  over 250 ms) re-anchors the send-clock phase, so a half-time or match-boundary
+  discontinuity no longer reads as multi-second input delay or fires a false `SLIP`.
+* **Consistency tests** covering the indicators: input delay is the clock gap (and reacts
+  to a stall), the clocks `total` equals you − opp/server, `SLIP` fires on a seq-vs-clock
+  jump, and every flash kind has a label and color.
+
 ## 0.2.0-beta.8 — 2026-12-26
 
 * **The clock gap now flashes as it moves — the live signal of gap-steering.** A

@@ -141,7 +141,9 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line, on its own row: `ping N ms`, packet loss, `input delay N ms` (both modes), and `update holdup N ms`;
+- a stats line, on its own row: `ping N ms` (network round-trip), packet loss, `input delay N ms` (both modes — the
+  induced clock gap between the two sides, so a manipulation that steers the clock shows here even with a flat ping), and
+  `update holdup N ms`;
 - a **clocks** line in both modes — `clocks  you +N ms   server +M ms   (total: Z ms)` in client-server,
   `clocks  you +N ms   opp +M ms   (total: Z ms)` in peer-to-peer — showing how far each side's send clock is *currently*
   deviating from its own steady rate (fast EMA minus slow EMA), so each side reads near 0 in calm play and spikes only
@@ -162,9 +164,10 @@ hide it until the next match). It shows, top to bottom:
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `GAP ↑`/`GAP ↓` (the
-  clock gap stepping, the live signal of gap-steering), a `MANIP` (a confirmed network-manipulation instance), a detected
-  signature — pop up briefly as they happen.
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `SLIP` (a packet whose
+  sequence stalled or jumped relative to the clock — the opponent holding then releasing frames, the per-packet
+  gap-steering signature), a `GAP ↑`/`GAP ↓` (the clock gap stepping), a `MANIP` (a confirmed network-manipulation
+  instance), a detected signature — pop up briefly as they happen.
 
 The chart history resets at the start of each match.
 
