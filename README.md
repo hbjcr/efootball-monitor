@@ -162,8 +162,9 @@ hide it until the next match). It shows, top to bottom:
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `MANIP` (a
-  network-manipulation instance), a detected signature — pop up briefly as they happen.
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `GAP ↑`/`GAP ↓` (the
+  clock gap stepping, the live signal of gap-steering), a `MANIP` (a confirmed network-manipulation instance), a detected
+  signature — pop up briefly as they happen.
 
 The chart history resets at the start of each match.
 
@@ -375,6 +376,7 @@ them to Logstash/Elasticsearch, raise a notification, or trigger anything else. 
 | `loss_change` | packet loss moved by more than 4 points | `loss_pct`, `prev_pct` |
 | `ping_spike` | ping crossed `--max-ping` | `ping_ms` |
 | `signature` | a network-manipulation signature was detected | `kind`, `message` |
+| `clock_gap_change` | the clock gap (`you − opp/server`, the overlay's `total`) stepped by ≥100 ms | `delta_ms` (signed), `total_ms` |
 | `regulation` | clock-regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
 | `match_end` | the match ended (≥ 60 s) | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
 
