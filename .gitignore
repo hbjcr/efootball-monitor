@@ -9,3 +9,7 @@ overlap.txt
 # Python bytecode from the tools/ scripts
 __pycache__/
 *.pyc
+# Match captures are never committed — they are large and user-specific.
+# The small, checked-in test fixtures under fixtures/ are the only exception.
+*.pcap
+!fixtures/*.pcap
