@@ -7,7 +7,8 @@
   it decays back toward a setpoint. Works in **both** modes off the send clocks:
   in peer-to-peer it is a decaying **sawtooth** on the clock gap (your clock collapses
   toward the opponent's, then is thrown back up one-sided, ~every 30 s); in
-  client-server it is a banking **ratchet** on the drift level (steps up and holds).
+  client-server it is a banking **ratchet** on the drift level (driven up in one-sided
+  steps that net upward, though the level does recover between them).
   Two indicators:
   * **Live overlay** — `⟲ REGULATED N× ~Ts` appears next to the clocks once several
     one-sided cycles have accrued, with the cycle count and median period.

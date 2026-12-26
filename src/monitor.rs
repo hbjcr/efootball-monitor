@@ -1358,7 +1358,8 @@ impl Monitor {
                         "steps",
                         "plateau",
                         "step",
-                        "banked up in steps that do not recover between stoppages",
+                        "banked up by repeated one-sided upward steps (it recovers between them, \
+                         but is driven back up)",
                     )
                 };
                 let side = if self.regulator.driving_you() {

@@ -129,10 +129,11 @@ impl Regulator {
         self.cycles
     }
 
-    /// Client-server ratchet mode: feed the drift LEVEL (ms) at ~1 Hz. A banked
-    /// staircase holds high and never re-converges, so instead of the P2P
-    /// converge→spike cycle we count each persistent upward step of >= STEP_MS
-    /// from the current plateau. Recovery lowers the plateau so the next step is
+    /// Client-server ratchet mode: feed the drift LEVEL (ms) at ~1 Hz. The level
+    /// banks upward over the match but DOES move down too (recoveries at stoppages
+    /// / fairness re-measures), so it is not a clean converge→spike cycle. We count
+    /// each persistent upward step of >= STEP_MS from the current plateau (the
+    /// re-injections); a downward move just lowers the plateau so the next step is
     /// measured fresh. Same cycle/period/amp machinery drives the same indicators.
     pub fn sample_level(&mut self, level: Option<i64>, ts: Micros) {
         if !self.enabled {

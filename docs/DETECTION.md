@@ -193,10 +193,12 @@ cheat:
   thousands of ms **one-sided** (opponent's clock stays flat), decays over ~30 s, and is
   topped up again the moment it re-converges. The injection refills almost exactly what
   decayed — a regulator holding a setpoint.
-- **Client-server — ratchet (on the drift level).** The delay banks: the drift level
-  steps up and holds (it does not decay between stoppages), one step per cycle. Detected
-  as repeated persistent upward steps of the drift level, not as a converge→spike cycle
-  (a held staircase never re-converges).
+- **Client-server — ratchet (on the drift level).** The delay banks: the drift level is
+  driven up in one-sided steps. It does move down too — it recovers at stoppages and
+  fairness re-measures — but it is driven back up, netting an upward staircase. Detected
+  as repeated persistent upward steps of the drift level (the re-injections), not as a
+  converge→spike cycle; a downward move just lowers the plateau the next step is measured
+  from.
 
 **Indicators.** Live overlay: `⟲ REGULATED N× ~Ts` (cycle count + median period). Summary:
 a `Clock regulation (one-sided sawtooth|ratchet)` evidence line, plus — only past a strict
