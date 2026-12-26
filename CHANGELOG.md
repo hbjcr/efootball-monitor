@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.0-beta.5 — 2026-12-25
+
+* **Terminology: consistent metric names across both modes.** The primary delay metric is
+  now labelled **`input delay`** in client-server too (it was `clock drift`) — it is what
+  the player feels, and one name across modes is clearer; the mechanism (the server's
+  send-clock drift) is kept on record in the context line and docs. The P2P `lag` metric is
+  renamed **`update holdup`** and is now computed in **both** modes: accumulated dead air in
+  the stream you receive (opponent in P2P, relay download in C-S) — time the other side's
+  game-state updates failed to arrive on schedule. `ping` is unchanged (already consistent).
+* **Hooks: new `regulation` event, and a fix so `match_end` always fires.** The confirmed
+  clock-regulation call-out now also fires a `regulation` hook event (fields: `shape`,
+  `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives`) the moment it confirms, so it
+  reaches `--hook` consumers, not just the summary. Fixed a bug where end-of-match events
+  (`match_end`, a late `regulation`) were dropped: the hook worker is now drained and joined
+  on shutdown instead of dying with the process. `delay_change`'s `metric` field is now
+  `input_delay` in both modes (was `clock_drift` in C-S), matching the label; the `mode`
+  field still distinguishes the two.
+* **New: clock-regulation detector — the automated "sawtooth" cheat.** Detects a
+  controller that holds a one-sided timing advantage by re-injecting delay whenever
+  it decays back toward a setpoint. Works in **both** modes off the send clocks:
+  in peer-to-peer it is a decaying **sawtooth** on the clock gap (your clock collapses
+  toward the opponent's, then is thrown back up one-sided, ~every 30 s); in
+  client-server it is a banking **ratchet** on the drift level (driven up in one-sided
+  steps that net upward, though the level does recover between them).
+  Two indicators:
+  * **Live overlay** — `⟲ REGULATED N× ~Ts` appears next to the clocks once several
+    one-sided cycles have accrued, with the cycle count and median period.
+  * **Match summary** — a `Clock regulation (one-sided sawtooth|ratchet)` line with the
+    evidence (cycles/steps, period, gap floor/plateau, top-up/step, which clock is
+    driven), and — only when strictly confirmed — a `⚠ CONFIRMED automated network
+    manipulation` call-out. This is the one signal the tool names as a confirmed cheat,
+    because a one-sided, periodic, decay≈refill pattern cannot come from a normal
+    connection or an engine resync (those move both clocks and are irregular). The
+    ambiguous signals (holds, lag, input delay) remain evidence-only, you-decide.
+  * Validated on captures: fires on every match flagged as manipulated (P2P and the
+    C-S ratchet) and stays silent on a clean client-server reference.
+
 ## 0.2.0-beta.4 — 2026-12-25
 
 * **New: the `clocks` line now works in peer-to-peer too, so the overlay reads the

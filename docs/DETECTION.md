@@ -27,19 +27,22 @@ packet as a client falls behind) and the **arrival timing**. Most detection keys
 Packet loss is counted per group of **256 messages**, in the server/opponent → you direction, and reported when it
 moves by more than 4 points.
 
-## Input delay and clock drift
+## Input delay
 
-The two modes expose different things, so they get different names. Peer-to-peer gives a real round trip, reported as
-**input delay**. Client-server gives only **clock drift**, plus the experimental **input echo**.
+Both modes report the primary delay metric under one label, **input delay** — it is what the player feels, and keeping
+one name across modes is less confusing. What it is measured from differs by mode, and that mechanism is kept here:
+peer-to-peer measures a real round trip; client-server measures the server's **send-clock drift** (there is no direct
+opponent round trip), plus the experimental **input echo**.
 
-### Client-server: clock drift
+### Client-server: input delay (measured as send-clock drift)
 
 In client-server you only see the Konami relay, never the opponent. You and the server each send one numbered packet per
 tick, at the same fixed rate. The tool compares the two counters and reports how far the clocks have moved apart since
-the best moment of the match. A step means one side's clock paused and the other's did not.
+the best moment of the match — surfaced as **input delay**, since that divergence is what lands on your inputs. A step
+means one side's clock paused and the other's did not.
 
-- Reported per minute as **`clock drift — floor F ms · peak P ms`**: the lowest and highest level that minute.
-- A sustained move is coalesced into a single **`clock drift change: +N ms → now C ms`** event, so a continuous climb
+- Reported per minute as **`input delay — floor F ms · peak P ms`**: the lowest and highest level that minute.
+- A sustained move is coalesced into a single **`input delay change: +N ms → now C ms`** event, so a continuous climb
   is one line, not a stream of them. (It fires on a reversal of ~30 ms or once the value settles.)
 - Quantised to slots, so it moves in ~18–19 ms steps.
 - Reported only while the decoded sequence advances at the expected rate; otherwise it is hidden rather than guessed.
@@ -122,7 +125,7 @@ Read from inbound inter-arrival timing. The opponent's stream repeatedly **pause
 spacing — a "hold" of ~100 ms+) and then **bursts** to catch up (a run of sub-10 ms arrivals), over and over, with
 little or no packet loss. Real congestion inflates round-trip and drops packets; a one-directional, metronomic
 hold-then-dump on a clean round-trip is the lag-switch / throttle shape. Reported with the number of stalls and the
-accumulated lag.
+accumulated update holdup.
 
 ### Frame starvation (peer-to-peer visible)
 
@@ -178,3 +181,30 @@ with `anonymize`, and replay it with `replay` (or `replay --summary` for the sta
 run as regression tests on every build; see [fixtures/README.md](../fixtures/README.md) for turning a capture into a
 test. Because the counter-derived fields are undocumented, a game update can change them — a fixture is how we catch
 that early.
+
+## Clock regulation (the automated "sawtooth" / ratchet)
+
+Most signals above are evidence you interpret; this one the tool names as a **confirmed
+automated cheat**, because it is a positive signature a normal connection cannot produce.
+
+A controller holds a one-sided timing advantage by re-injecting delay whenever the
+advantage decays back toward a setpoint. It shows differently per mode, but is the same
+cheat:
+
+- **Peer-to-peer — sawtooth (on the clock gap).** Your send clock collapses toward the
+  opponent's (the gap falls to a ~0–200 ms floor), sits briefly, then is thrown back up
+  thousands of ms **one-sided** (opponent's clock stays flat), decays over ~30 s, and is
+  topped up again the moment it re-converges. The injection refills almost exactly what
+  decayed — a regulator holding a setpoint.
+- **Client-server — ratchet (on the drift level).** The delay banks: the drift level is
+  driven up in one-sided steps. It does move down too — it recovers at stoppages and
+  fairness re-measures — but it is driven back up, netting an upward staircase. Detected
+  as repeated persistent upward steps of the drift level (the re-injections), not as a
+  converge→spike cycle; a downward move just lowers the plateau the next step is measured
+  from.
+
+**Indicators.** Live overlay: `⟲ REGULATED N× ~Ts` (cycle count + median period). Summary:
+a `Clock regulation (one-sided sawtooth|ratchet)` evidence line, plus — only past a strict
+bar (enough one-sided cycles, consistently on one side) — a `⚠ CONFIRMED automated network
+manipulation` call-out. Benign network trouble and engine resyncs move **both** clocks and
+are irregular, so they do not qualify; that asymmetry is what makes the call-out safe.

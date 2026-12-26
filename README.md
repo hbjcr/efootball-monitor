@@ -10,7 +10,7 @@ Runs on **Windows and Linux**. Free and open source.
 
 eFootball shows you five bars, and then your passes arrive half a second late. This tool watches the game's network
 traffic so you can see what is actually going on: which server you got (or which opponent, in peer-to-peer), the
-latency, the packet loss, input delay or clock drift, and — when something is manipulating the connection — the network
+latency, the packet loss, the input delay, and — when something is manipulating the connection — the network
 signature it leaves behind, for the whole match.
 
 Best part: the server location and latency show up **before you accept the match**. Too far, too laggy? Decline it
@@ -69,7 +69,7 @@ The tool never accepts or declines anything itself, you decide in the game.
 - In peer-to-peer, measures your **input delay** from the game's own probes, once a minute as a floor/peak range.
 - In client-server, tracks the **clock drift** between you and the server, and the **input echo**: how fast the server
   returns your own inputs. Neither shows up in a plain ping.
-- **Flags network-manipulation signatures** (clock drift, hold-and-release stream throttling, frame starvation,
+- **Flags network-manipulation signatures** (input delay / send-clock drift, hold-and-release stream throttling, frame starvation,
   injected latency spikes, send-rate caps) live and in the end-of-match summary — as named, evidence-bearing
   observations, not verdicts. See [Catching manipulation](#catching-manipulation).
 - Reports **engine sync windows** (the stream pausing then catching up) as they happen, with a per-match tally.
@@ -101,7 +101,7 @@ Signatures it recognises:
   It tells you something happened that wasn't your connection. It doesn't tell you what caused it, or whether you felt
   it. (Called "Latency inflation" up to 0.1.0.)
 - **Stream throttling (hold-and-release)** — the inbound stream repeatedly pauses for ~100 ms+ then bursts to catch
-  up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated lag.
+  up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated update holdup.
 - **Frame starvation** — your client reports, many times, that it is not receiving the opponent's frames (they
   withhold their outbound stream).
 - **Injected latency spikes** — input delay jumps far above the match baseline.
@@ -112,7 +112,7 @@ What is visible depends on the mode, and the tool says so:
 - **Peer-to-peer:** you have a direct link to the opponent, so you see their actual packets. Hold-and-release,
   frame starvation and send-rate manipulation on their side are directly observable.
 - **Client-server:** you only see the Konami relay, never the opponent. Manipulation on their side can
-  leave no readable trace at all; the one signature available is clock drift. Receive-side and
+  leave no readable trace at all; the one signal available is input delay (send-clock drift). Receive-side and
   engine cheats leave no network signature in either mode — the summary states this plainly rather than implying a
   clean stream means a clean match.
 
@@ -148,12 +148,19 @@ hide it until the next match). It shows, top to bottom:
   movement gauge, not a since-kickoff running total. In P2P `you` comes from your own outbound sequence vs your transmit
   clock and `opp` from the opponent's inbound sequence vs arrival, surfacing a client that falls behind in simulation
   time (the P2P analogue of client-server clock drift);
-and, in peer-to-peer, `lag N ms` — the inbound stall time in the last 15 seconds, a live gauge that rises during a
-  throttle burst and falls back as the stream clears (the match-cumulative total is kept for the summary);
+and `update holdup N ms` (both modes) — accumulated dead air in the stream you receive (the opponent in P2P, the relay
+  download in C-S): time the other side's game-state updates failed to arrive on schedule, in the last 15 seconds (the
+  match-cumulative total is kept for the summary). It is a continuity measure, not latency and not input delay;
+- a **clock-regulation indicator** — `⟲ REGULATED N× ~Ts` — appears next to the clocks once several one-sided
+  sawtooth/ratchet cycles have accrued, showing the cycle count and median period. It flags an automated controller
+  that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a setpoint. The match summary
+  reports the same with full evidence and, when strictly confirmed, calls it out as confirmed automated manipulation —
+  the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle cannot come from a normal
+  connection or an engine resync;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay or clock-drift change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
   pop up briefly as they happen.
 
 The chart history resets at the start of each match.
@@ -167,7 +174,7 @@ The chart history resets at the start of each match.
   Ping:     33 ms   GOOD
   ! 01:06 clock drift change: +296 ms → now 296 ms  (your clock moved, during a pause)
   01:07  clock drift — floor 167 ms · peak 296 ms  ·  input echo ~13 ms (max 15)  ·  jitter ±1.3 ms  ·  you 6.98 KB/s (floor 5.95), srv 6.58 KB/s (floor 5.29)
-  ! 01:08 signature: Clock drift - ping flat (~14 ms avg) but the server's clock and yours moved apart, sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Cause and effect on play not known
+  ! 01:08 Input delay - ping flat (~14 ms avg) but the server's clock and yours moved apart (send-clock drift), sustained high: avg 388 ms, peak 741 ms, floor 0 ms, 15 rises vs 9 recoveries. Cause and effect on play not known
   ! 01:15 sync window - engine resync (stream paused ~72 ms, then caught up)
   01:21  clock drift — floor 704 ms · peak 722 ms  ·  input echo ~12 ms (max 15)  ·  jitter ±1.0 ms  ·  you 8.33 KB/s (floor 5.95), srv 7.92 KB/s (floor 5.29)
   ...
@@ -361,11 +368,12 @@ them to Logstash/Elasticsearch, raise a notification, or trigger anything else. 
 | `event` | when it fires | fields (besides the common ones below) |
 |---|---|---|
 | `match_start` | a match is detected | `initial_ping_ms` |
-| `delay_change` | the input delay (P2P) or clock drift (C-S) makes a sustained step | `metric` (`clock_drift` or `input_delay`), `delta_ms` (signed), `current_ms`, `context` (C-S only: which clock moved and whether during a pause, at a sync window, or in open play) |
+| `delay_change` | the input delay makes a sustained step | `metric` (always `input_delay`), `delta_ms` (signed), `current_ms`, `context` (C-S only: which clock moved and whether during a pause, at a sync window, or in open play) |
 | `sync_window` | the stream paused then caught up (engine resync) | `pause_ms` |
 | `loss_change` | packet loss moved by more than 4 points | `loss_pct`, `prev_pct` |
 | `ping_spike` | ping crossed `--max-ping` | `ping_ms` |
 | `signature` | a network-manipulation signature was detected | `kind`, `message` |
+| `regulation` | clock-regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
 | `match_end` | the match ended (≥ 60 s) | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
 
 Every event also carries: `event`, `time` (HH:MM:SS), `t_us` (capture time in microseconds), `mode`
@@ -378,7 +386,7 @@ Two ways, so use whichever suits the script:
 - **stdin** — one JSON object on a single line. A full `delay_change` looks like:
 
   ```json
-  {"event":"delay_change","time":"01:19:03","t_us":1798013551000000,"mode":"client-server","remote":"34.102.84.244","port":5735,"metric":"clock_drift","delta_ms":296,"current_ms":722,"context":"server clock moved, during a pause"}
+  {"event":"delay_change","time":"01:19:03","t_us":1798013551000000,"mode":"client-server","remote":"34.102.84.244","port":5735,"metric":"input_delay","delta_ms":296,"current_ms":722,"context":"server clock moved (send-clock drift), during a pause"}
   ```
 
 - **environment variables** — every field as `EFM_<FIELD>` in upper case: `$EFM_EVENT`, `$EFM_METRIC`,

@@ -39,6 +39,7 @@ struct Job {
 /// Runs user commands on monitor events, off the capture thread.
 pub struct Hooks {
     tx: Option<SyncSender<Job>>,
+    worker: Option<thread::JoinHandle<()>>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -47,6 +48,7 @@ impl Hooks {
     pub fn disabled() -> Self {
         Self {
             tx: None,
+            worker: None,
             dropped: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -58,7 +60,7 @@ impl Hooks {
             return Self::disabled();
         }
         let (tx, rx) = sync_channel::<Job>(QUEUE_CAP);
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             for job in rx {
                 for cmd in &cmds {
                     run_job(cmd, &job);
@@ -67,7 +69,18 @@ impl Hooks {
         });
         Self {
             tx: Some(tx),
+            worker: Some(worker),
             dropped: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Drain and stop: close the queue so the worker finishes every pending job
+    /// (including the last `match_end`), then join it. Without this the process
+    /// can exit before end-of-match events run. Idempotent.
+    pub fn shutdown(&mut self) {
+        drop(self.tx.take()); // closing the sender ends the worker's `for job in rx`
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
         }
     }
 
