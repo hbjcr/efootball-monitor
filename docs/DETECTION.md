@@ -203,7 +203,8 @@ cheat:
   converge→spike cycle; a downward move just lowers the plateau the next step is measured
   from.
 
-**Indicators.** Live overlay: `⟲ REGULATED N× ~Ts` (cycle count + median period). Summary:
+**Indicators.** Live overlay: `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` (cycle
+count + median cadence), on its own line. Summary:
 a `Clock regulation (one-sided sawtooth|ratchet)` evidence line, plus — only past a strict
 bar (enough one-sided cycles, consistently on one side) — a `⚠ CONFIRMED automated network
 manipulation` call-out. Benign network trouble and engine resyncs move **both** clocks and
