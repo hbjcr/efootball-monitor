@@ -178,3 +178,28 @@ with `anonymize`, and replay it with `replay` (or `replay --summary` for the sta
 run as regression tests on every build; see [fixtures/README.md](../fixtures/README.md) for turning a capture into a
 test. Because the counter-derived fields are undocumented, a game update can change them — a fixture is how we catch
 that early.
+
+## Clock regulation (the automated "sawtooth" / ratchet)
+
+Most signals above are evidence you interpret; this one the tool names as a **confirmed
+automated cheat**, because it is a positive signature a normal connection cannot produce.
+
+A controller holds a one-sided timing advantage by re-injecting delay whenever the
+advantage decays back toward a setpoint. It shows differently per mode, but is the same
+cheat:
+
+- **Peer-to-peer — sawtooth (on the clock gap).** Your send clock collapses toward the
+  opponent's (the gap falls to a ~0–200 ms floor), sits briefly, then is thrown back up
+  thousands of ms **one-sided** (opponent's clock stays flat), decays over ~30 s, and is
+  topped up again the moment it re-converges. The injection refills almost exactly what
+  decayed — a regulator holding a setpoint.
+- **Client-server — ratchet (on the drift level).** The delay banks: the drift level
+  steps up and holds (it does not decay between stoppages), one step per cycle. Detected
+  as repeated persistent upward steps of the drift level, not as a converge→spike cycle
+  (a held staircase never re-converges).
+
+**Indicators.** Live overlay: `⟲ REGULATED N× ~Ts` (cycle count + median period). Summary:
+a `Clock regulation (one-sided sawtooth|ratchet)` evidence line, plus — only past a strict
+bar (enough one-sided cycles, consistently on one side) — a `⚠ CONFIRMED automated network
+manipulation` call-out. Benign network trouble and engine resyncs move **both** clocks and
+are irregular, so they do not qualify; that asymmetry is what makes the call-out safe.

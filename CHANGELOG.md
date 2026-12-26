@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0-beta.5 — 2026-12-25
+
+* **New: clock-regulation detector — the automated "sawtooth" cheat.** Detects a
+  controller that holds a one-sided timing advantage by re-injecting delay whenever
+  it decays back toward a setpoint. Works in **both** modes off the send clocks:
+  in peer-to-peer it is a decaying **sawtooth** on the clock gap (your clock collapses
+  toward the opponent's, then is thrown back up one-sided, ~every 30 s); in
+  client-server it is a banking **ratchet** on the drift level (steps up and holds).
+  Two indicators:
+  * **Live overlay** — `⟲ REGULATED N× ~Ts` appears next to the clocks once several
+    one-sided cycles have accrued, with the cycle count and median period.
+  * **Match summary** — a `Clock regulation (one-sided sawtooth|ratchet)` line with the
+    evidence (cycles/steps, period, gap floor/plateau, top-up/step, which clock is
+    driven), and — only when strictly confirmed — a `⚠ CONFIRMED automated network
+    manipulation` call-out. This is the one signal the tool names as a confirmed cheat,
+    because a one-sided, periodic, decay≈refill pattern cannot come from a normal
+    connection or an engine resync (those move both clocks and are irregular). The
+    ambiguous signals (holds, lag, input delay) remain evidence-only, you-decide.
+  * Validated on captures: fires on every match flagged as manipulated (P2P and the
+    C-S ratchet) and stays silent on a clean client-server reference.
+
 ## 0.2.0-beta.4 — 2026-12-25
 
 * **New: the `clocks` line now works in peer-to-peer too, so the overlay reads the

@@ -23,7 +23,7 @@ use crate::packet::UdpPacket;
 use crate::speed::{is_speed_port, SpeedServers};
 use crate::util::{
     fmt_clock, fmt_duration, fmt_full, fmt_hm, fmt_hms, fmt_ms, out, rule, sparkline, status_line,
-    verdict, Micros, BOLD, DIM, GREEN, RESET, YELLOW,
+    verdict, Micros, BOLD, DIM, GREEN, RED, RESET, YELLOW,
 };
 
 pub const PORT_ICMP_ONLY: u16 = 5735; // 0x1667: probe with ICMP instead of TCP
@@ -200,6 +200,10 @@ pub struct Monitor {
     echo: crate::echo::EchoTracker,
     /// Start of the current clock-drift recap period (match time).
     delay_recap_start: Micros,
+    /// Clock-regulation (sawtooth) detector — both modes, fed from the clocks.
+    regulator: crate::regulator::Regulator,
+    /// Last match-second the regulator was sampled (steady ~1 Hz).
+    last_reg_s: i64,
     /// Experimental: input delay and stream manipulation (peer-to-peer only).
     p2p_delay: crate::p2p_delay::P2pDelay,
     /// Start of the current peer-to-peer recap period (match time).
@@ -249,6 +253,8 @@ impl Monitor {
             delay: crate::delay::DelayTracker::new(),
             echo: crate::echo::EchoTracker::new(),
             delay_recap_start: 0,
+            regulator: crate::regulator::Regulator::default(),
+            last_reg_s: 0,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
             jitter: crate::jitter::Jitter::default(),
@@ -361,6 +367,8 @@ impl Monitor {
                 } else {
                     self.delay.server_slip_ms()
                 },
+                reg_cycles: self.regulator.cycles(),
+                reg_period_ms: self.regulator.period_ms(),
             });
         }
         if self.cfg.overlay_file.is_none() {
@@ -433,6 +441,34 @@ impl Monitor {
         // packet that matched both a message type and the upload flow).
         if is_game {
             self.account_bytes(&src, p.udp_len, ts);
+        }
+        self.sample_regulator(ts);
+    }
+
+    /// Feed the clock-regulation detector at a steady ~1 Hz with the two current
+    /// send-clock deviations for this mode (you vs server in C-S, you vs opp in P2P).
+    fn sample_regulator(&mut self, ts: Micros) {
+        if !self.info.active {
+            return;
+        }
+        let s = ts / 1_000_000;
+        if s <= self.last_reg_s {
+            return;
+        }
+        self.last_reg_s = s;
+        // P2P has no accumulation, so its signature is the deviation sawtooth (you
+        // vs opp). C-S banks the delay into a ratcheting LEVEL, which the deviation
+        // gauge smooths away — so there we feed the drift level itself (vs a 0
+        // baseline): it drops low at stoppages and is driven back up each cycle,
+        // the same converge→one-sided-spike shape the detector looks for.
+        if self.info.p2p {
+            self.regulator.sample(
+                self.p2p_delay.you_slip_ms(),
+                self.p2p_delay.opp_slip_ms(),
+                ts,
+            );
+        } else if self.delay.valid() {
+            self.regulator.sample_level(Some(self.delay.cur_ms()), ts);
         }
     }
 
@@ -667,6 +703,8 @@ impl Monitor {
             self.delay_recap_start = 0;
             self.p2p_delay.reset(p2p);
             self.p2p_delay_recap_start = 0;
+            self.regulator.reset(true); // both modes
+            self.last_reg_s = 0;
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();
@@ -1298,6 +1336,62 @@ impl Monitor {
                 fmt_duration(elapsed),
                 i.max_loss
             ));
+            // Clock-regulation (sawtooth) summary. Two lines: the evidence, then —
+            // only when strictly confirmed — the call-out. The sawtooth is a
+            // positive, one-sided, periodic signature that a normal connection or
+            // engine resync cannot produce, so unlike the ambiguous signals below
+            // it IS named as a confirmed cheat.
+            if self.regulator.cycles() > 0 {
+                // Mode-aware wording: P2P is a decaying sawtooth on the clock gap;
+                // C-S is a banking staircase (ratchet) on the drift level.
+                let (shape, unit, floor_lbl, amp_lbl, body) = if i.p2p {
+                    (
+                        "sawtooth",
+                        "cycles",
+                        "gap floor",
+                        "top-up",
+                        "driven back up each time the gap decays toward the setpoint",
+                    )
+                } else {
+                    (
+                        "ratchet",
+                        "steps",
+                        "plateau",
+                        "step",
+                        "banked up in steps that do not recover between stoppages",
+                    )
+                };
+                let side = if self.regulator.driving_you() {
+                    if i.p2p {
+                        "your clock"
+                    } else {
+                        "your input delay"
+                    }
+                } else if i.p2p {
+                    "opponent's clock"
+                } else {
+                    "server clock"
+                };
+                out(format!(
+                    "  {DIM}Clock regulation (one-sided {shape}): {} {unit} · period ~{}s · \
+                     {floor_lbl} ~{} ms · {amp_lbl} ~{} ms · drives {}{RESET}\n",
+                    self.regulator.cycles(),
+                    self.regulator.period_ms() / 1000,
+                    self.regulator.floor_ms(),
+                    self.regulator.amp_ms(),
+                    side,
+                ));
+                if self.regulator.confirmed() {
+                    out(format!(
+                        "  {RED}⚠ CONFIRMED automated network manipulation — one-sided clock-gap \
+                         regulation ({shape}).{RESET} The advantage is {body}, {} times on a ~{}s \
+                         cycle, one-sided. A normal connection or engine resync moves both clocks \
+                         and is irregular; this does not.\n",
+                        self.regulator.cycles(),
+                        self.regulator.period_ms() / 1000,
+                    ));
+                }
+            }
             {
                 let peak_ms = if self.delay.valid() {
                     self.delay.peak_ms()

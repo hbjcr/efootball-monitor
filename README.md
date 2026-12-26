@@ -150,6 +150,12 @@ hide it until the next match). It shows, top to bottom:
   time (the P2P analogue of client-server clock drift);
 and, in peer-to-peer, `lag N ms` — the inbound stall time in the last 15 seconds, a live gauge that rises during a
   throttle burst and falls back as the stream clears (the match-cumulative total is kept for the summary);
+- a **clock-regulation indicator** — `⟲ REGULATED N× ~Ts` — appears next to the clocks once several one-sided
+  sawtooth/ratchet cycles have accrued, showing the cycle count and median period. It flags an automated controller
+  that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a setpoint. The match summary
+  reports the same with full evidence and, when strictly confirmed, calls it out as confirmed automated manipulation —
+  the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle cannot come from a normal
+  connection or an engine resync;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.

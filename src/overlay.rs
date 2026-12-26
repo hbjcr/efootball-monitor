@@ -34,10 +34,14 @@ pub enum Status {
         /// Observational P2P metric: smoothed opponent packet size (bytes),
         /// a frame-packing proxy. 0 in C-S or until measured.
         opp_pkt_b: u32,
-        /// Client-server only: your and the server's send-clock slip in ms, shown
-        /// side by side. `None` in P2P or before they are measured.
+        /// Your and the other side's (server in C-S, opponent in P2P) send-clock
+        /// slip in ms, shown side by side. `None` before they are measured.
         clk_cli_ms: Option<i64>,
         clk_srv_ms: Option<i64>,
+        /// Clock-regulation (sawtooth) cycles counted so far, and their median
+        /// period in ms. The live indicator appears once a few have accrued.
+        reg_cycles: u32,
+        reg_period_ms: i64,
     },
 }
 
@@ -118,8 +122,11 @@ pub fn delay_label(p2p: bool) -> &'static str {
     }
 }
 
+/// Show the live clock-regulation indicator once this many cycles have accrued.
+const REG_LIVE_MIN: u32 = 3;
+
 /// Text lines shown by the window (also used by tests). The fifth line is the
-/// side-by-side clocks (client-server only), empty otherwise.
+/// side-by-side clocks, plus the live regulation indicator when present.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn lines(s: &Status) -> [String; 5] {
     match s {
@@ -145,6 +152,8 @@ pub fn lines(s: &Status) -> [String; 5] {
             opp_pkt_b,
             clk_cli_ms,
             clk_srv_ms,
+            reg_cycles,
+            reg_period_ms,
         } => {
             let head = if *p2p {
                 "PEER-TO-PEER".to_string()
@@ -191,13 +200,24 @@ pub fn lines(s: &Status) -> [String; 5] {
             // both read near 0 in calm play and spike only while that clock is moving.
             // Client-server compares you against the relay's clock ("server"); P2P
             // compares you against the opponent's clock ("opp"). "+N" so the sign shows.
-            let clocks = match (clk_cli_ms, clk_srv_ms) {
+            let mut clocks = match (clk_cli_ms, clk_srv_ms) {
                 (Some(c), Some(s)) => {
                     let other = if *p2p { "opp" } else { "server" };
                     format!("clocks   you {c:+} ms    {other} {s:+} ms")
                 }
                 _ => String::new(),
             };
+            // Live clock-regulation indicator: appears once a few one-sided
+            // sawtooth cycles have accrued; names the pattern, not a verdict.
+            if *reg_cycles >= REG_LIVE_MIN {
+                if !clocks.is_empty() {
+                    clocks.push_str("    ");
+                }
+                clocks.push_str(&format!(
+                    "⟲ REGULATED {reg_cycles}× ~{}s",
+                    reg_period_ms / 1000
+                ));
+            }
             [head, who, ipline, stats, clocks]
         }
     }
@@ -799,6 +819,8 @@ mod tests {
             opp_pkt_b: 0,
             clk_cli_ms: None,
             clk_srv_ms: None,
+            reg_cycles: 0,
+            reg_period_ms: 0,
         };
         assert_eq!(
             lines(&s),
@@ -831,6 +853,8 @@ mod tests {
             opp_pkt_b: 0,
             clk_cli_ms: None,
             clk_srv_ms: None,
+            reg_cycles: 0,
+            reg_period_ms: 0,
         };
         assert_eq!(
             lines(&s)[3],
@@ -855,6 +879,8 @@ mod tests {
             opp_pkt_b: 0,
             clk_cli_ms: None,
             clk_srv_ms: None,
+            reg_cycles: 0,
+            reg_period_ms: 0,
         };
         let l = lines(&s);
         assert_eq!(l[0], "PEER-TO-PEER");
@@ -885,6 +911,8 @@ mod tests {
             opp_pkt_b: 0,
             clk_cli_ms: Some(2022),
             clk_srv_ms: Some(1898),
+            reg_cycles: 0,
+            reg_period_ms: 0,
         };
         // Same clocks line as client-server, but labelled "opp" instead of "server".
         assert_eq!(lines(&s)[4], "clocks   you +2022 ms    opp +1898 ms");
@@ -910,6 +938,8 @@ mod tests {
             opp_pkt_b: 104,
             clk_cli_ms: None,
             clk_srv_ms: None,
+            reg_cycles: 0,
+            reg_period_ms: 0,
         };
         let stats = &lines(&s)[3];
         assert!(

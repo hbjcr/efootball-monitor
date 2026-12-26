@@ -18,6 +18,7 @@ mod overlay;
 mod p2p_delay;
 mod packet;
 mod probe;
+mod regulator;
 mod replay;
 mod speed;
 mod throughput;
