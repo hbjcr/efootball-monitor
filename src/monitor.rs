@@ -1508,13 +1508,18 @@ impl Monitor {
                 self.cs_signatures(elapsed)
             };
             cheats.extend(self.throughput_signature());
+            // The regulation call-out above is itself a confirmed manipulation finding,
+            // so never follow it with a "looked clean" conclusion — that was the
+            // contradiction. Only call the stream clean when nothing fired at all.
             if cheats.is_empty() {
-                let clean = if i.p2p {
-                    "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
-                } else {
-                    "No large input delay this match. (In client-server you see only the relay, not the opponent, so manipulation on their side can leave no readable trace; receive-side/engine cheats leave none either.)"
-                };
-                out(format!("  {DIM}{clean}{RESET}\n"));
+                if !self.regulator.confirmed() {
+                    let clean = if i.p2p {
+                        "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
+                    } else {
+                        "No large input delay this match. (In client-server you see only the relay, not the opponent, so manipulation on their side can leave no readable trace; receive-side/engine cheats leave none either.)"
+                    };
+                    out(format!("  {DIM}{clean}{RESET}\n"));
+                }
             } else {
                 out(format!(
                     "  {BOLD}Network signatures observed this match (you draw the conclusion):{RESET}\n"
