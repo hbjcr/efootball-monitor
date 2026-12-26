@@ -30,6 +30,9 @@ const STALL_MS: i64 = 70; // inbound arrival gap counted as a hold/stall
 const BUNCH_MS: i64 = 9; // a gap this short right after a stall = catch-up burst
 const SPIKE_MS: i64 = 150; // probe RTT at/above this (and ≫ baseline) = a spike
 const NOMINAL_MS: i64 = 18; // one frame interval (~1000/54); excess over this is lag
+const SLOT_MS: f64 = 1000.0 / 54.0; // nominal frame interval for the seq-vs-clock slip
+const SLIP_MS: f64 = 40.0; // per-packet seq-vs-clock jump (hold/release) counted as a slip
+const PAUSE_MS: i64 = 250; // an inbound gap this large is a pause/resync: re-anchor the phase
 const MAX_OUTSTANDING: usize = 256;
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
@@ -187,6 +190,15 @@ pub struct P2pDelay {
     out_probes: HashMap<u16, Micros>,
     recent_rtt: Vec<i64>,
     cur_delay_ms: i64,
+    // Match-wide probe round-trip peak, kept for the spike signature only (input
+    // delay / its peak are the clock gap now, see refresh_delay).
+    rtt_peak: i64,
+    // Per-packet seq-vs-clock slip detection (hold/release gap-steering).
+    slip_prev: Option<(Micros, i64)>,
+    slip_pending: bool,
+    m_slip: u32,
+    // Last outbound game-packet time, to re-anchor our own phase after a send pause.
+    out_prev_ts: Option<Micros>,
     have_delay: bool,
     exc: crate::delay::Excursion,
     sum_ms: i64,
@@ -254,6 +266,11 @@ impl P2pDelay {
             out_probes: HashMap::new(),
             recent_rtt: Vec::new(),
             cur_delay_ms: 0,
+            rtt_peak: 0,
+            slip_prev: None,
+            slip_pending: false,
+            m_slip: 0,
+            out_prev_ts: None,
             have_delay: false,
             exc: crate::delay::Excursion::new(),
             sum_ms: 0,
@@ -312,6 +329,36 @@ impl P2pDelay {
     pub fn cur_delay_ms(&self) -> i64 {
         self.cur_delay_ms
     }
+
+    /// True once (then cleared) when the most recent inbound packet was a SLIP: its
+    /// sequence stalled or jumped relative to the clock beyond normal jitter.
+    pub fn took_slip(&mut self) -> bool {
+        std::mem::take(&mut self.slip_pending)
+    }
+
+    /// Count of SLIP packets this match (seq-vs-clock jumps), for the summary.
+    pub fn slip_count(&self) -> u32 {
+        self.m_slip
+    }
+
+    /// Input delay = the induced clock gap (our send clock − opponent's): how far the
+    /// manipulation has pushed us relative to them. This is what the player feels and
+    /// what the overlay's `input delay` shows, and it feeds the delay-change detector,
+    /// so a gap-steering cheat registers as input delay even when the round-trip is
+    /// flat. The probe round-trip is kept only for the spike / flat-line signatures.
+    /// `None` until both send clocks have settled.
+    fn refresh_delay(&mut self) {
+        if let (Some(y), Some(o)) = (self.you_phase.ms(), self.opp_phase.ms()) {
+            self.cur_delay_ms = y - o;
+            self.have_delay = true;
+            // The resync ceiling is ~1.5 s, so a gap past ~2 s is a phase discontinuity
+            // (a pause/seq reset at a half or match boundary), not real delay — keep it
+            // out of the reported peak.
+            if self.cur_delay_ms.abs() <= 2000 {
+                self.peak_ms = self.peak_ms.max(self.cur_delay_ms.abs());
+            }
+        }
+    }
     /// Average input delay over the match, in ms (0 if none measured yet).
     pub fn avg_ms(&self) -> i64 {
         if self.n_delay_samples == 0 {
@@ -347,11 +394,6 @@ impl P2pDelay {
     /// Worst smoothed input delay seen so far this match, in ms (0 if none yet).
     pub fn peak_ms(&self) -> i64 {
         self.peak_ms
-    }
-    /// Accumulated lag this match: total inbound stall time beyond one frame, in ms.
-    /// Monotonic — a lifetime total for the match summary, not the live overlay.
-    pub fn cum_stall_ms(&self) -> i64 {
-        self.cum_stall_ms
     }
 
     /// Our client's send-clock deviation in ms (how far our own send schedule is
@@ -399,7 +441,7 @@ impl P2pDelay {
                 self.m_min_rate
             },
             cum_stall_ms: self.cum_stall_ms,
-            peak_ms: self.peak_ms,
+            peak_ms: self.rtt_peak,
             baseline_ms: if self.m_baseline == i64::MAX {
                 0
             } else {
@@ -420,7 +462,13 @@ impl P2pDelay {
         // Our own send-clock phase: our seq vs our transmit clock (no network noise).
         if let Some(raw) = u16be(d, 2) {
             let seq = self.out_unwrap.push(raw);
+            // Re-anchor after a send pause (e.g. half-time) so it isn't read as delay.
+            if self.out_prev_ts.is_some_and(|p| (ts - p) / 1000 > PAUSE_MS) {
+                self.you_phase.reset();
+            }
+            self.out_prev_ts = Some(ts);
             self.you_phase.push(ts, seq);
+            self.refresh_delay();
         }
         if d[4] & 0x80 != 0 {
             if self.out_probes.len() > MAX_OUTSTANDING {
@@ -454,8 +502,33 @@ impl P2pDelay {
         }
         let raw = u16be(d, 2)?;
         let seq = self.in_unwrap.push(raw);
+        // A real stream pause / resync (a large arrival gap) breaks the seq-vs-clock
+        // relationship: re-anchor so the discontinuity doesn't read as multi-second
+        // input delay or fire a false SLIP. Sub-pause steering is unaffected.
+        let paused = self
+            .slip_prev
+            .is_some_and(|(pts, _)| (ts - pts) / 1000 > PAUSE_MS);
+        if paused {
+            self.opp_phase.reset();
+        }
         // Opponent send-clock phase: their seq vs our arrival clock.
         self.opp_phase.push(ts, seq);
+        self.refresh_delay();
+        // SLIP: this packet's sequence moved out of step with the clock — the opponent
+        // held frames (seq lagged the clock) or released a burst (seq ran ahead). That
+        // is the per-packet gap-steering signature, independent of inter-arrival (a late
+        // gap is a HOLD; a seq-vs-clock jump is a SLIP), so it fires even sub-70 ms.
+        if !paused {
+            if let Some((pts, pseq)) = self.slip_prev {
+                let jump = (ts - pts) as f64 / 1000.0 - (seq - pseq) as f64 * SLOT_MS;
+                if jump.abs() >= SLIP_MS {
+                    self.slip_pending = true;
+                    self.m_slip += 1;
+                    self.last_event = Some(ts);
+                }
+            }
+        }
+        self.slip_prev = Some((ts, seq));
         // Inbound throughput, per 1-second bucket. A sustained low (but non-zero)
         // packet rate is a bandwidth cap; a full stall is a hold, counted below.
         let bucket = ts / 1_000_000;
@@ -526,14 +599,15 @@ impl P2pDelay {
                         }
                         let mut s = self.recent_rtt.clone();
                         s.sort_unstable();
-                        self.cur_delay_ms = s[s.len() / 2];
-                        self.have_delay = true;
-                        self.m_baseline = self.m_baseline.min(self.cur_delay_ms);
+                        let rtt_med = s[s.len() / 2];
+                        // Round-trip is kept only for the spike / flat-line signatures;
+                        // input delay itself is the clock gap (see refresh_delay).
+                        self.m_baseline = self.m_baseline.min(rtt_med);
                         self.p_rtts.push(net);
-                        self.peak_ms = self.peak_ms.max(net);
+                        self.rtt_peak = self.rtt_peak.max(net);
                         self.p_peak = self.p_peak.max(net);
                         // A round-trip far above the running baseline is a spike.
-                        if net >= SPIKE_MS && net >= self.cur_delay_ms * 3 {
+                        if net >= SPIKE_MS && net >= rtt_med * 3 {
                             self.m_spikes += 1;
                             self.last_event = Some(ts);
                             flash = Some(Flash::Spike);
@@ -654,15 +728,39 @@ mod tests {
     }
 
     #[test]
-    fn probe_rtt_net_of_hold() {
+    fn input_delay_is_clock_gap_and_reflects_a_stall() {
+        // Input delay is the induced clock gap (us − opponent), not the probe
+        // round-trip — so a gap-steering manipulation registers as input delay even
+        // with a flat round-trip, and the delay-change detector can fire on it.
         let mut d = P2pDelay::new();
         d.reset(true);
-        // Send a probe at t=0, reply arrives 100 ms later reporting a 20 ms hold
-        // => net round-trip 80 ms.
-        d.on_out(&probe_out(500), 0);
-        d.on_in(&reply_in(501, 500, 20), 100_000);
-        assert!(d.have_delay());
-        assert_eq!(d.cur_delay_ms(), 80);
+        let slot_us = |i: i64| (i as f64 * (1000.0 / 54.0) * 1000.0) as Micros;
+        // Aligned streams: both clocks advance one seq per frame on schedule => ~0 gap.
+        for i in 0..30i64 {
+            d.on_out(&game(i as u16), slot_us(i));
+            d.on_in(&game(i as u16), slot_us(i));
+        }
+        assert!(
+            d.have_delay(),
+            "both send clocks settle from the phase gauges"
+        );
+        assert!(
+            d.cur_delay_ms().abs() <= 5,
+            "aligned clocks => ~0 input delay, got {}",
+            d.cur_delay_ms()
+        );
+        // Opponent holds frames: their seq freezes while time passes (a one-sided
+        // steer with sub-70 ms inter-arrival, so no HOLD). The clock gap must move.
+        let base = 30i64;
+        for i in 0..40i64 {
+            d.on_out(&game((base + i) as u16), slot_us(base + i));
+            d.on_in(&game(base as u16), slot_us(base + i)); // frozen seq = stalling
+        }
+        assert!(
+            d.cur_delay_ms().abs() >= 50,
+            "an opponent stall must register as input delay, got {}",
+            d.cur_delay_ms()
+        );
     }
 
     #[test]
@@ -713,8 +811,47 @@ mod tests {
         d.reset(true);
         d.on_in(&game(0), 0);
         // 120 ms arrival gap => a hold; lag counted is the excess over one frame.
+        // (cum_stall_ms feeds the throttling signature; the displayed update holdup
+        // comes from the shared Holdup tracker.)
         d.on_in(&game(1), 120_000);
-        assert_eq!(d.cum_stall_ms(), 120 - NOMINAL_MS);
+        assert_eq!(d.report().cum_stall_ms, 120 - NOMINAL_MS);
+    }
+
+    #[test]
+    fn slip_fires_on_seq_jump_relative_to_clock() {
+        // SLIP is the seq-vs-clock jump (hold/release), not a late arrival gap.
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        let us = |i: i64| (i as f64 * (1000.0 / 54.0) * 1000.0) as Micros;
+        // Aligned frames: seq advances one per frame time => no slip.
+        for i in 0..5i64 {
+            d.on_in(&game(i as u16), us(i));
+            assert!(!d.took_slip(), "aligned frames are not slips (i={i})");
+        }
+        // A burst: the sequence jumps far ahead of the clock within one frame time.
+        d.on_in(&game(10), us(5));
+        assert!(d.took_slip(), "a seq burst relative to the clock is a SLIP");
+        assert_eq!(d.slip_count(), 1);
+        assert!(!d.took_slip(), "took_slip clears after reading");
+    }
+
+    #[test]
+    fn a_pause_is_not_a_slip() {
+        // A real stream pause / resync (large gap) re-anchors the phase and must not
+        // register as a SLIP (which is sub-pause seq-vs-clock steering).
+        let mut d = P2pDelay::new();
+        d.reset(true);
+        let us = |i: i64| (i as f64 * (1000.0 / 54.0) * 1000.0) as Micros;
+        for i in 0..10i64 {
+            d.on_in(&game(i as u16), us(i));
+            let _ = d.took_slip();
+        }
+        // 2 s pause, then the stream resumes with the sequence continuing.
+        d.on_in(&game(10), us(9) + 2_000_000);
+        assert!(
+            !d.took_slip(),
+            "a pause/resync must not be counted as a SLIP"
+        );
     }
 
     #[test]

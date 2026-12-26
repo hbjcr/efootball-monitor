@@ -87,13 +87,23 @@ the peak is the time from sending an input to getting it back.
   server was returning the inputs promptly the whole time.
 - Control blocks (packets over 218 bytes, sent during pauses) are left out: their request-reply rhythm is not an echo.
 
-### Peer-to-peer: the probe round-trip
+### Peer-to-peer: input delay is the clock gap
 
-In peer-to-peer there is no relay and no sync-point accumulation. The game exchanges probe/reply packets directly with
-the opponent, and the tool reads the one-way delay from those — the round-trip net of the delay the opponent reports
-holding. The per-minute `floor` is the minimum probe round-trip that minute, the `peak` the maximum. Because it is a
-direct measurement, P2P input delay sits close to ping, and the cheat footprints there show up in the stream timing
-(below) rather than as a big ping-vs-delay gap.
+In peer-to-peer there is no relay and no sync-point accumulation, so input delay is read from the two send clocks: it is
+the **clock gap**, our send-clock phase minus the opponent's (the same value the overlay shows as the clocks line's
+`total`). This is what a gap-steering cheat actually moves, and what the player feels — so the manipulation registers as
+input delay and fires `delay_change`/`clock_gap_change` even when the raw round-trip is flat. Each send clock is its slip
+(`elapsed_time − seq × 18.5 ms`) smoothed as a fast-minus-slow EMA, re-anchored after a real pause (>250 ms gap) so a
+half-time or match boundary is not read as multi-second delay.
+
+The game also exchanges probe/reply packets directly with the opponent; the tool still reads the round-trip net of the
+opponent's reported hold, but that is now kept only for the **spike** and **flat-round-trip** signatures, not shown as
+input delay. `ping` reports the network round-trip.
+
+A packet whose sequence stalls or jumps relative to the clock — the opponent holding frames then releasing a burst — is
+the per-packet signature of this steering: a **SLIP** (`arrival_gap − seq_advance × 18.5 ms` beyond 40 ms). It is
+distinct from a late inter-arrival (that is a `HOLD`), so it fires even sub-70 ms. SLIP flashes on the overlay, is
+counted in the summary, and raises the `slip` hook event (coalesced to at most one per second).
 
 ## The signatures
 
@@ -162,7 +172,7 @@ tallied in the summary. Resyncs are normal engine behaviour in small numbers; a 
 
 | Technique | Peer-to-peer | Client-server |
 |---|---|---|
-| Input delay | **yes** (probe round trip) | not measurable; input echo shows how fast inputs come back |
+| Input delay | **yes** (clock gap: you − opponent) | not measurable; input echo shows how fast inputs come back |
 | Clock drift | not measured | **yes** |
 | Hold-and-release stream throttling | **yes** (opponent's packets) | relay only — usually hidden |
 | Frame starvation | **yes** | hidden |
@@ -204,8 +214,9 @@ cheat:
   from.
 
 **Indicators.** Live overlay: `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` (cycle
-count + median cadence), on its own line. Summary:
+count + median cadence), on its own line, plus a `MANIP` flash on each new instance. Summary:
 a `Clock regulation (one-sided sawtooth|ratchet)` evidence line, plus — only past a strict
 bar (enough one-sided cycles, consistently on one side) — a `⚠ CONFIRMED automated network
-manipulation` call-out. Benign network trouble and engine resyncs move **both** clocks and
-are irregular, so they do not qualify; that asymmetry is what makes the call-out safe.
+manipulation` call-out. The moment it confirms it also raises the `network_manipulation` hook
+event. Benign network trouble and engine resyncs move **both** clocks and are irregular, so
+they do not qualify; that asymmetry is what makes the call-out safe.

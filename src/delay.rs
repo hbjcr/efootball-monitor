@@ -252,6 +252,11 @@ impl Phase {
     pub(crate) fn ms(&self) -> Option<i64> {
         self.have.then(|| (self.fast - self.slow).round() as i64)
     }
+    /// Drop the anchor so the next push starts fresh. Used after a real pause/resync,
+    /// whose discontinuity would otherwise read as a huge false deviation.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl Default for DelayTracker {

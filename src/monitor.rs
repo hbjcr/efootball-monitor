@@ -206,6 +206,9 @@ pub struct Monitor {
     regulator: crate::regulator::Regulator,
     /// Last match-second the regulator was sampled (steady ~1 Hz).
     last_reg_s: i64,
+    /// Second of the last SLIP hook, so the per-packet SLIP event is coalesced to at
+    /// most one hook per second and cannot flood the hook worker.
+    last_slip_hook_s: i64,
     /// Whether the regulation call-out has been announced live this match (once).
     reg_announced: bool,
     /// Cycle count already flashed on the overlay, so each new instance flashes once.
@@ -264,6 +267,7 @@ impl Monitor {
             holdup: crate::holdup::Holdup::default(),
             regulator: crate::regulator::Regulator::default(),
             last_reg_s: 0,
+            last_slip_hook_s: 0,
             reg_announced: false,
             reg_flashed_cycles: 0,
             last_gap_ms: None,
@@ -527,7 +531,7 @@ impl Monitor {
                 self.regulator.period_ms() / 1000,
             ));
             self.hook(
-                "regulation",
+                "network_manipulation",
                 ts,
                 vec![
                     ("shape", Val::Str(shape.into())),
@@ -794,6 +798,7 @@ impl Monitor {
             self.holdup.reset(); // both modes
             self.regulator.reset(true); // both modes
             self.last_reg_s = 0;
+            self.last_slip_hook_s = 0;
             self.reg_announced = false;
             self.reg_flashed_cycles = 0;
             self.last_gap_ms = None;
@@ -1282,6 +1287,22 @@ impl Monitor {
         self.holdup.on_inbound(ts); // P2P: opponent stream dead air
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
+        // SLIP fires in addition to any arrival-level flash above: it is the seq-vs-clock
+        // gap-steering signature, so it can coincide with (or occur without) a HOLD.
+        if self.p2p_delay.took_slip() {
+            self.overlay_flash(Some(crate::overlay::Flash::Slip));
+            // Coalesce the SLIP hook to at most once per second (the flash is per packet)
+            // so a dense run of slips can't flood the hook worker and drop match_end.
+            let sec = ts / 1_000_000;
+            if sec != self.last_slip_hook_s {
+                self.last_slip_hook_s = sec;
+                self.hook(
+                    "slip",
+                    ts,
+                    vec![("total", Val::Int(self.p2p_delay.slip_count() as i64))],
+                );
+            }
+        }
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
             out(self.delay_change_line(ts, cur, delta, ""));
             self.overlay_flash(Some(delay_flash(self.info.p2p, delta)));
@@ -1314,9 +1335,15 @@ impl Monitor {
         if s.holds > 0 {
             extra += &format!(", {} holds", s.holds);
         }
-        let lag = self.p2p_delay.cum_stall_ms();
+        // Single source for the displayed "update holdup": the shared Holdup tracker
+        // (same value the overlay and summary use), not p2p_delay's own stall counter.
+        let lag = self.holdup.total_ms();
         if lag > 0 {
             extra += &format!(", update holdup {lag} ms");
+        }
+        let slips = self.p2p_delay.slip_count();
+        if slips > 0 {
+            extra += &format!(", {slips} slips");
         }
         if s.dups > 0 {
             extra += &format!(", {} dup", s.dups);
