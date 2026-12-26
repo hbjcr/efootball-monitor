@@ -210,6 +210,8 @@ pub struct Monitor {
     reg_announced: bool,
     /// Cycle count already flashed on the overlay, so each new instance flashes once.
     reg_flashed_cycles: u32,
+    /// Last clock gap (you − opp/server) we flashed, so each step change flashes once.
+    last_gap_ms: Option<i64>,
     /// Experimental: input delay and stream manipulation (peer-to-peer only).
     p2p_delay: crate::p2p_delay::P2pDelay,
     /// Start of the current peer-to-peer recap period (match time).
@@ -264,6 +266,7 @@ impl Monitor {
             last_reg_s: 0,
             reg_announced: false,
             reg_flashed_cycles: 0,
+            last_gap_ms: None,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
             jitter: crate::jitter::Jitter::default(),
@@ -475,6 +478,42 @@ impl Monitor {
             );
         } else if self.delay.valid() {
             self.regulator.sample_level(Some(self.delay.cur_ms()), ts);
+        }
+        // Clock-gap change: the same "total" the overlay shows (you − opp/server).
+        // A gap-steering cheat moves this in steps too small to trip HOLD/SYNC/SPIKE,
+        // so without this nothing flashes during that kind of manipulation. Flash and
+        // hook each step change so the gap movement is visible as it happens.
+        const GAP_STEP_MS: i64 = 100;
+        let gap = if self.info.p2p {
+            match (self.p2p_delay.you_slip_ms(), self.p2p_delay.opp_slip_ms()) {
+                (Some(y), Some(o)) => Some(y - o),
+                _ => None,
+            }
+        } else {
+            match (self.delay.client_slip_ms(), self.delay.server_slip_ms()) {
+                (Some(y), Some(o)) => Some(y - o),
+                _ => None,
+            }
+        };
+        if let Some(g) = gap {
+            match self.last_gap_ms {
+                Some(prev) if (g - prev).abs() >= GAP_STEP_MS => {
+                    let delta = g - prev;
+                    self.last_gap_ms = Some(g);
+                    self.overlay_flash(Some(if delta > 0 {
+                        crate::overlay::Flash::GapUp
+                    } else {
+                        crate::overlay::Flash::GapDown
+                    }));
+                    self.hook(
+                        "clock_gap_change",
+                        ts,
+                        vec![("delta_ms", Val::Int(delta)), ("total_ms", Val::Int(g))],
+                    );
+                }
+                None => self.last_gap_ms = Some(g),
+                _ => {}
+            }
         }
         // Announce the regulation call-out live (once), the moment it confirms —
         // so it reaches the console and any --hook, not just the match summary.
@@ -757,6 +796,7 @@ impl Monitor {
             self.last_reg_s = 0;
             self.reg_announced = false;
             self.reg_flashed_cycles = 0;
+            self.last_gap_ms = None;
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();
