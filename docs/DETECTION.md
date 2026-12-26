@@ -43,8 +43,20 @@ the best moment of the match. A step means one side's clock paused and the other
   is one line, not a stream of them. (It fires on a reversal of ~30 ms or once the value settles.)
 - Quantised to slots, so it moves in ~18–19 ms steps.
 - Reported only while the decoded sequence advances at the expected rate; otherwise it is hidden rather than guessed.
-- The overlay shows **both send clocks** (`clocks  you +N ms   server +M ms`): each side's slip from the fixed rate since
-  kickoff. A steady clock stays near 0; a paused one reads positive. The gap between them is the drift.
+- The overlay shows **both send clocks** (`clocks  you +N ms   server +M ms`): how far each side's send clock is
+  *currently* deviating from its own steady rate (a fast EMA minus a slow EMA of its slip), not a running total since
+  kickoff. A clock that is tracking the fixed rate reads near 0 in calm play — even after a long match — and reads high
+  only while it is actively moving (a pause, a stall, a ratchet step); when it settles at the new rate it falls back
+  toward 0. This is deliberately a live movement gauge: `clock drift` above is the accumulated divergence, the clocks
+  line is the instantaneous rate of change behind it.
+- **The same clocks line appears in peer-to-peer**, labelled `clocks  you +N ms   opp +M ms`. There is no relay clock in
+  P2P, so each side is derived from the game sequence instead: `you` from your own outbound sequence vs your transmit
+  clock (clean — no network delay in your own send timestamps), `opp` from the opponent's inbound sequence vs arrival
+  (EMA-smoothed, so a delivery hold shows as a transient spike rather than a permanent offset). Because each peer's
+  sequence advances with its simulation tick, a client that falls behind in simulation time emits sequence slower than
+  wall-clock, and this line surfaces it — the direct P2P analogue of client-server clock drift. The fast−slow gauge
+  cancels the benign crystal skew between two PCs (the slow EMA tracks it out) and shows only the stepped,
+  one-directional slip that network manipulation produces.
 - Each change line is labelled with **which clock moved** (compared with the previous step) and **what was happening** —
   during a pause, at a sync window, or in open play. These are observations of timing, not statements of cause: a step in
   open play with nothing near it is the one to look at, but the tool does not claim to know who caused it.

@@ -180,18 +180,21 @@ pub fn lines(s: &Status) -> [String; 5] {
             };
             let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
             if let Some(ms) = lag_ms {
-                stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
+                stats.push_str(&format!("   lag {ms} ms"));
             }
             // Send rates moved to the chart legend (down/up with live values), so
             // the stats line stays short enough not to clip. Opponent packet size
             // is still reported in the terminal recap/summary, not the overlay.
             let _ = (kbps_in, kbps_out, opp_pkt_b);
-            // Side-by-side send clocks (client-server): a steady clock stays near
-            // 0; a clock that paused reads positive. The gap between them is the
-            // drift. "+N" so the sign is explicit.
+            // Side-by-side send clocks, shown the same way in both modes: each side's
+            // *current* deviation from its own steady rate (a live movement gauge), so
+            // both read near 0 in calm play and spike only while that clock is moving.
+            // Client-server compares you against the relay's clock ("server"); P2P
+            // compares you against the opponent's clock ("opp"). "+N" so the sign shows.
             let clocks = match (clk_cli_ms, clk_srv_ms) {
-                (Some(c), Some(s)) if !*p2p => {
-                    format!("clocks   you {c:+} ms    server {s:+} ms")
+                (Some(c), Some(s)) => {
+                    let other = if *p2p { "opp" } else { "server" };
+                    format!("clocks   you {c:+} ms    {other} {s:+} ms")
                 }
                 _ => String::new(),
             };
@@ -859,8 +862,32 @@ mod tests {
         assert_eq!(l[2], "135.135.200.206:32997");
         assert_eq!(
             l[3],
-            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16.2s"
+            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16200 ms"
         );
+        // No clocks line when the P2P phases haven't settled yet.
+        assert_eq!(l[4], "");
+    }
+
+    #[test]
+    fn match_lines_p2p_shows_clocks_like_client_server() {
+        let s = Status::Match {
+            p2p: true,
+            provider: String::new(),
+            area: "USA-Texas-Dallas".into(),
+            ip: "135.135.200.206".into(),
+            port: 32997,
+            latency: 60,
+            loss: 0.0,
+            delay_ms: Some(92),
+            lag_ms: None,
+            kbps_in: 0.0,
+            kbps_out: 0.0,
+            opp_pkt_b: 0,
+            clk_cli_ms: Some(2022),
+            clk_srv_ms: Some(1898),
+        };
+        // Same clocks line as client-server, but labelled "opp" instead of "server".
+        assert_eq!(lines(&s)[4], "clocks   you +2022 ms    opp +1898 ms");
     }
 
     #[test]

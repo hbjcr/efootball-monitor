@@ -142,9 +142,14 @@ hide it until the next match). It shows, top to bottom:
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
 - a stats line: `ping N ms`, packet loss, `input delay N ms` (peer-to-peer) or `clock drift N ms` (client-server);
-- in client-server, a **clocks** line — `clocks  you +N ms   server +M ms` — showing each side's send-clock slip side by
-  side, so you can watch which one moves; the gap between them is the drift;
-and `lag X.Xs` when accumulated lag is being tracked;
+- a **clocks** line in both modes — `clocks  you +N ms   server +M ms` in client-server, `clocks  you +N ms   opp +M ms`
+  in peer-to-peer — showing how far each side's send clock is *currently* deviating from its own steady rate (fast EMA
+  minus slow EMA), so each side reads near 0 in calm play and spikes only while that clock is actually moving — a live
+  movement gauge, not a since-kickoff running total. In P2P `you` comes from your own outbound sequence vs your transmit
+  clock and `opp` from the opponent's inbound sequence vs arrival, surfacing a client that falls behind in simulation
+  time (the P2P analogue of client-server clock drift);
+and, in peer-to-peer, `lag N ms` — the inbound stall time in the last 15 seconds, a live gauge that rises during a
+  throttle burst and falls back as the stream clears (the match-cumulative total is kept for the summary);
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
