@@ -125,7 +125,7 @@ Read from inbound inter-arrival timing. The opponent's stream repeatedly **pause
 spacing — a "hold" of ~100 ms+) and then **bursts** to catch up (a run of sub-10 ms arrivals), over and over, with
 little or no packet loss. Real congestion inflates round-trip and drops packets; a one-directional, metronomic
 hold-then-dump on a clean round-trip is the lag-switch / throttle shape. Reported with the number of stalls and the
-accumulated lag.
+accumulated update holdup.
 
 ### Frame starvation (peer-to-peer visible)
 

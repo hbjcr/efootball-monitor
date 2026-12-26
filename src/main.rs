@@ -11,6 +11,7 @@ mod cloud_ranges;
 mod delay;
 mod echo;
 mod geo;
+mod holdup;
 mod hooks;
 mod jitter;
 mod monitor;

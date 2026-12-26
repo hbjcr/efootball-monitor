@@ -101,7 +101,7 @@ Signatures it recognises:
   It tells you something happened that wasn't your connection. It doesn't tell you what caused it, or whether you felt
   it. (Called "Latency inflation" up to 0.1.0.)
 - **Stream throttling (hold-and-release)** — the inbound stream repeatedly pauses for ~100 ms+ then bursts to catch
-  up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated lag.
+  up, over and over, with little or no packet loss. Reported with the number of stalls and the accumulated update holdup.
 - **Frame starvation** — your client reports, many times, that it is not receiving the opponent's frames (they
   withhold their outbound stream).
 - **Injected latency spikes** — input delay jumps far above the match baseline.
@@ -148,8 +148,9 @@ hide it until the next match). It shows, top to bottom:
   movement gauge, not a since-kickoff running total. In P2P `you` comes from your own outbound sequence vs your transmit
   clock and `opp` from the opponent's inbound sequence vs arrival, surfacing a client that falls behind in simulation
   time (the P2P analogue of client-server clock drift);
-and, in peer-to-peer, `lag N ms` — the inbound stall time in the last 15 seconds, a live gauge that rises during a
-  throttle burst and falls back as the stream clears (the match-cumulative total is kept for the summary);
+and `update holdup N ms` (both modes) — accumulated dead air in the stream you receive (the opponent in P2P, the relay
+  download in C-S): time the other side's game-state updates failed to arrive on schedule, in the last 15 seconds (the
+  match-cumulative total is kept for the summary). It is a continuity measure, not latency and not input delay;
 - a **clock-regulation indicator** — `⟲ REGULATED N× ~Ts` — appears next to the clocks once several one-sided
   sawtooth/ratchet cycles have accrued, showing the cycle count and median period. It flags an automated controller
   that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a setpoint. The match summary

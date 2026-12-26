@@ -2,6 +2,13 @@
 
 ## 0.2.0-beta.5 — 2026-12-25
 
+* **Terminology: consistent metric names across both modes.** The primary delay metric is
+  now labelled **`input delay`** in client-server too (it was `clock drift`) — it is what
+  the player feels, and one name across modes is clearer; the mechanism (the server's
+  send-clock drift) is kept on record in the context line and docs. The P2P `lag` metric is
+  renamed **`update holdup`** and is now computed in **both** modes: accumulated dead air in
+  the stream you receive (opponent in P2P, relay download in C-S) — time the other side's
+  game-state updates failed to arrive on schedule. `ping` is unchanged (already consistent).
 * **New: clock-regulation detector — the automated "sawtooth" cheat.** Detects a
   controller that holds a one-sided timing advantage by re-injecting delay whenever
   it decays back toward a setpoint. Works in **both** modes off the send clocks:

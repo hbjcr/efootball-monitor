@@ -200,6 +200,8 @@ pub struct Monitor {
     echo: crate::echo::EchoTracker,
     /// Start of the current clock-drift recap period (match time).
     delay_recap_start: Micros,
+    /// Update holdup — accumulated inbound dead air, both modes.
+    holdup: crate::holdup::Holdup,
     /// Clock-regulation (sawtooth) detector — both modes, fed from the clocks.
     regulator: crate::regulator::Regulator,
     /// Last match-second the regulator was sampled (steady ~1 Hz).
@@ -253,6 +255,7 @@ impl Monitor {
             delay: crate::delay::DelayTracker::new(),
             echo: crate::echo::EchoTracker::new(),
             delay_recap_start: 0,
+            holdup: crate::holdup::Holdup::default(),
             regulator: crate::regulator::Regulator::default(),
             last_reg_s: 0,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
@@ -345,11 +348,8 @@ impl Monitor {
                 latency: if i.current > 0 { i.current } else { i.initial },
                 loss: i.loss,
                 delay_ms: self.overlay_delay_ms(),
-                lag_ms: if i.p2p && self.p2p_delay.recent_stall_ms() > 0 {
-                    Some(self.p2p_delay.recent_stall_ms())
-                } else {
-                    None
-                },
+                // Update holdup (both modes): live windowed inbound dead air.
+                lag_ms: (self.holdup.recent_ms() > 0).then(|| self.holdup.recent_ms()),
                 kbps_in: self.throughput.in_kbps(),
                 kbps_out: self.throughput.out_kbps(),
                 opp_pkt_b: if i.p2p {
@@ -703,6 +703,7 @@ impl Monitor {
             self.delay_recap_start = 0;
             self.p2p_delay.reset(p2p);
             self.p2p_delay_recap_start = 0;
+            self.holdup.reset(); // both modes
             self.regulator.reset(true); // both modes
             self.last_reg_s = 0;
             self.jitter = crate::jitter::Jitter::default();
@@ -921,6 +922,8 @@ impl Monitor {
     /// also works in replay (where there is no active latency probe).
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
         self.delay.on_download(d, ts);
+        self.holdup.on_inbound(ts); // C-S: relay download dead air
+
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
         }
@@ -1183,6 +1186,7 @@ impl Monitor {
     /// per-minute line (input delay + opponent-stream health), plus an alert for
     /// one-sided loss with a flat round-trip. Packet-driven, so it works in replay.
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
+        self.holdup.on_inbound(ts); // P2P: opponent stream dead air
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
         if let Some((cur, delta)) = self.p2p_delay.check_jump(ts) {
@@ -1219,7 +1223,7 @@ impl Monitor {
         }
         let lag = self.p2p_delay.cum_stall_ms();
         if lag > 0 {
-            extra += &format!(", lag {lag} ms");
+            extra += &format!(", update holdup {lag} ms");
         }
         if s.dups > 0 {
             extra += &format!(", {} dup", s.dups);
@@ -1313,20 +1317,21 @@ impl Monitor {
             };
             let delay = if self.delay.valid() {
                 format!(
-                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries · update holdup {} ms (match)",
                     self.delay.avg_ms(),
                     self.delay.peak_ms(),
                     self.delay.increases(),
                     self.delay.decreases(),
+                    self.holdup.total_ms(),
                 )
             } else if i.p2p && self.p2p_delay.have_delay() {
                 format!(
-                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries · lag {} ms (match)",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries · update holdup {} ms (match)",
                     self.p2p_delay.avg_ms(),
                     self.p2p_delay.peak_ms(),
                     self.p2p_delay.increases(),
                     self.p2p_delay.decreases(),
-                    self.p2p_delay.cum_stall_ms(),
+                    self.holdup.total_ms(),
                 )
             } else {
                 String::new()

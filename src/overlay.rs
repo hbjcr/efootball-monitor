@@ -188,7 +188,7 @@ pub fn lines(s: &Status) -> [String; 5] {
             };
             let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
             if let Some(ms) = lag_ms {
-                stats.push_str(&format!("   lag {ms} ms"));
+                stats.push_str(&format!("   update holdup {ms} ms"));
             }
             // Send rates moved to the chart legend (down/up with live values), so
             // the stats line stays short enough not to clip. Opponent packet size
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(l[2], "135.135.200.206:32997");
         assert_eq!(
             l[3],
-            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16200 ms"
+            "ping 60 ms   0.0% loss   input delay 92 ms   update holdup 16200 ms"
         );
         // No clocks line when the P2P phases haven't settled yet.
         assert_eq!(l[4], "");
