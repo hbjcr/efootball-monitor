@@ -208,6 +208,8 @@ pub struct Monitor {
     last_reg_s: i64,
     /// Whether the regulation call-out has been announced live this match (once).
     reg_announced: bool,
+    /// Cycle count already flashed on the overlay, so each new instance flashes once.
+    reg_flashed_cycles: u32,
     /// Experimental: input delay and stream manipulation (peer-to-peer only).
     p2p_delay: crate::p2p_delay::P2pDelay,
     /// Start of the current peer-to-peer recap period (match time).
@@ -261,6 +263,7 @@ impl Monitor {
             regulator: crate::regulator::Regulator::default(),
             last_reg_s: 0,
             reg_announced: false,
+            reg_flashed_cycles: 0,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
             jitter: crate::jitter::Jitter::default(),
@@ -507,6 +510,15 @@ impl Monitor {
                 ],
             );
         }
+        // Flash the overlay for each new manipulation instance once confirmed, so it
+        // shows live like the packet events — not only as the persistent indicator line.
+        if self.regulator.confirmed() {
+            let c = self.regulator.cycles();
+            if c > self.reg_flashed_cycles {
+                self.reg_flashed_cycles = c;
+                self.overlay_flash(Some(crate::overlay::Flash::Manip));
+            }
+        }
     }
 
     /// Tally a game packet's wire bytes toward the send-rate meter: outbound when
@@ -744,6 +756,7 @@ impl Monitor {
             self.regulator.reset(true); // both modes
             self.last_reg_s = 0;
             self.reg_announced = false;
+            self.reg_flashed_cycles = 0;
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();

@@ -74,6 +74,8 @@ pub enum Flash {
     DriftDown,
     /// Engine sync/resync window: the stream paused then caught up in a burst.
     Sync,
+    /// Network-manipulation instance: one one-sided clock-gap injection cycle.
+    Manip,
 }
 
 impl Flash {
@@ -90,6 +92,7 @@ impl Flash {
             Flash::DelayUp | Flash::DriftUp => 0xf87171,     // red
             Flash::DelayDown | Flash::DriftDown => 0x4ade80, // green
             Flash::Sync => 0x22d3ee,                         // cyan
+            Flash::Manip => 0xf87171,                        // red (same as the indicator)
         }
     }
 
@@ -108,6 +111,7 @@ impl Flash {
             Flash::DriftUp => "DRIFT \u{2191}",
             Flash::DriftDown => "DRIFT \u{2193}",
             Flash::Sync => "SYNC",
+            Flash::Manip => "MANIP",
         }
     }
 }
