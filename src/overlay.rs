@@ -127,11 +127,12 @@ const REG_LIVE_MIN: u32 = 3;
 /// Text lines shown by the window (also used by tests). The fifth line is the
 /// side-by-side clocks, plus the live regulation indicator when present.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn lines(s: &Status) -> [String; 5] {
+pub fn lines(s: &Status) -> [String; 6] {
     match s {
         Status::Waiting => [
             "efootball-monitor".into(),
             "Waiting for a match...".into(),
+            String::new(),
             String::new(),
             String::new(),
             String::new(),
@@ -199,25 +200,21 @@ pub fn lines(s: &Status) -> [String; 5] {
             // both read near 0 in calm play and spike only while that clock is moving.
             // Client-server compares you against the relay's clock ("server"); P2P
             // compares you against the opponent's clock ("opp"). "+N" so the sign shows.
-            let mut clocks = match (clk_cli_ms, clk_srv_ms) {
+            let clocks = match (clk_cli_ms, clk_srv_ms) {
                 (Some(c), Some(s)) => {
                     let other = if *p2p { "opp" } else { "server" };
                     format!("clocks   you {c:+} ms    {other} {s:+} ms")
                 }
                 _ => String::new(),
             };
-            // Live clock-regulation indicator: appears once a few one-sided
-            // sawtooth cycles have accrued; names the pattern, not a verdict.
-            if *reg_cycles >= REG_LIVE_MIN {
-                if !clocks.is_empty() {
-                    clocks.push_str("    ");
-                }
-                clocks.push_str(&format!(
-                    "⟲ REGULATED {reg_cycles}× ~{}s",
-                    reg_period_ms / 1000
-                ));
-            }
-            [head, who, ipline, stats, clocks]
+            // Live clock-regulation indicator: its own line (readable), once a few
+            // one-sided sawtooth/ratchet cycles have accrued. Pattern, not verdict.
+            let regulated = if *reg_cycles >= REG_LIVE_MIN {
+                format!("⟲ REGULATED {reg_cycles}× ~{}s", reg_period_ms / 1000)
+            } else {
+                String::new()
+            };
+            [head, who, ipline, stats, clocks, regulated]
         }
     }
 }
@@ -276,7 +273,7 @@ mod win {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::Mutex;
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -526,6 +523,16 @@ mod win {
         SelectObject(hdc, old);
     }
 
+    /// Pixel width of `s` in font `f` — used to place one run right after another.
+    unsafe fn text_w(hdc: HDC, s: &str, f: HFONT) -> i32 {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let old = SelectObject(hdc, f as _);
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        let _ = GetTextExtentPoint32W(hdc, w.as_ptr(), w.len() as i32, &mut sz);
+        SelectObject(hdc, old);
+        sz.cx
+    }
+
     /// Draw the send-rate sparkline: download (blue) and upload (green) KB/s over
     /// the recent history, auto-scaled, with the peak value and a small legend.
     /// A "nice" axis ceiling and tick step for a data max, aiming for ~5 ticks
@@ -738,25 +745,40 @@ mod win {
         SetBkMode(hdc, TRANSPARENT as _);
         let small = font(16, FW_SEMIBOLD as i32);
         let big = font(26, FW_BOLD as i32);
-        let [head, area, ip, stats, clocks] = lines(&status);
+        let [head, area, ip, stats, clocks, regulated] = lines(&status);
         text(hdc, 18, 8, &head, small, 0x9ca3af);
         text(hdc, 18, 30, &area, big, 0xf9fafb);
+        // IP, with the stats (ping / loss / input delay / update holdup) on the SAME
+        // row, right after it, in the same font — freeing the rows below for clocks
+        // and the regulation indicator.
         if !ip.is_empty() {
             text(hdc, 18, 66, &ip, small, 0x9ca3af);
         }
         if !stats.is_empty() {
+            let x = if ip.is_empty() {
+                18
+            } else {
+                18 + text_w(hdc, &ip, small) + 22
+            };
             let c = if latency > 0 { accent } else { 0x9ca3af };
-            text(hdc, 18, 90, &stats, small, c);
+            text(hdc, x, 66, &stats, small, c);
         }
         DeleteObject(small as _);
         DeleteObject(big as _);
 
-        // The two send clocks, on their own dim line on the left, clear of the
-        // chart legend on the right. Client-server only (empty string otherwise).
+        // Send clocks, moved up to where the stats used to be. Dim line on the left,
+        // clear of the chart legend on the right.
         if !clocks.is_empty() {
             let cf = font(13, FW_NORMAL as i32);
-            text(hdc, 18, 110, &clocks, cf, 0x9ca3af);
+            text(hdc, 18, 90, &clocks, cf, 0x9ca3af);
             DeleteObject(cf as _);
+        }
+
+        // Clock-regulation indicator on its own line, readable: amber, semibold.
+        if !regulated.is_empty() {
+            let rf = font(15, FW_SEMIBOLD as i32);
+            text(hdc, 18, 110, &regulated, rf, 0xf59e0b);
+            DeleteObject(rf as _);
         }
 
         // Version, dim, up next to the "efootball-monitor" title line.
@@ -828,6 +850,7 @@ mod tests {
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
                 "ping 182 ms   2.5% loss   input delay -- ms".to_string(),
+                String::new(),
                 String::new(),
             ]
         );
@@ -915,6 +938,34 @@ mod tests {
         };
         // Same clocks line as client-server, but labelled "opp" instead of "server".
         assert_eq!(lines(&s)[4], "clocks   you +2022 ms    opp +1898 ms");
+        // No regulation indicator until enough cycles accrue.
+        assert_eq!(lines(&s)[5], "");
+    }
+
+    #[test]
+    fn regulation_indicator_is_its_own_line() {
+        let s = Status::Match {
+            p2p: true,
+            provider: String::new(),
+            area: "USA-Georgia-Atlanta".into(),
+            ip: "73.184.157.86".into(),
+            port: 23005,
+            latency: 61,
+            loss: 0.0,
+            delay_ms: Some(62),
+            lag_ms: None,
+            kbps_in: 0.0,
+            kbps_out: 0.0,
+            opp_pkt_b: 0,
+            clk_cli_ms: Some(-170),
+            clk_srv_ms: Some(3),
+            reg_cycles: 8,
+            reg_period_ms: 31_000,
+        };
+        let l = lines(&s);
+        // Clocks stay clean; the regulation indicator is on its own line (readable).
+        assert_eq!(l[4], "clocks   you -170 ms    opp +3 ms");
+        assert_eq!(l[5], "⟲ REGULATED 8× ~31s");
     }
 
     #[test]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.6 — 2026-12-25
+
+* **Overlay layout: the regulation indicator is now readable on its own line.** The
+  ping / loss / input delay / update-holdup stats moved up onto the IP row (same font,
+  right after the IP); the clocks line moved up into the freed row; and the
+  `⟲ REGULATED N× ~Ts` indicator now has its own line, in a clear amber semibold, instead
+  of being crammed onto the end of the clocks line.
+
 ## 0.2.0-beta.5 — 2026-12-25
 
 * **Terminology: consistent metric names across both modes.** The primary delay metric is
