@@ -114,12 +114,11 @@ impl Flash {
 
 /// What the delay reading is called in each mode. In P2P it is a measured round
 /// trip; in C-S it is only how far the server's clock and ours moved apart.
-pub fn delay_label(p2p: bool) -> &'static str {
-    if p2p {
-        "input delay"
-    } else {
-        "clock drift"
-    }
+pub fn delay_label(_p2p: bool) -> &'static str {
+    // User-facing label is "input delay" in both modes (consistent, and it matches
+    // what the player feels). In client-server the underlying quantity is the
+    // server's send-clock drift (see crate::delay / docs); that stays the mechanism.
+    "input delay"
 }
 
 /// Show the live clock-regulation indicator once this many cycles have accrued.
@@ -828,7 +827,7 @@ mod tests {
                 "CLIENT-SERVER  ·  Google Cloud asia-northeast1".to_string(),
                 "Server: Tokyo, Japan".to_string(),
                 String::new(),
-                "ping 182 ms   2.5% loss   clock drift -- ms".to_string(),
+                "ping 182 ms   2.5% loss   input delay -- ms".to_string(),
                 String::new(),
             ]
         );
@@ -858,7 +857,7 @@ mod tests {
         };
         assert_eq!(
             lines(&s)[3],
-            "ping 42 ms   0.0% loss   clock drift 519 ms".to_string()
+            "ping 42 ms   0.0% loss   input delay 519 ms".to_string()
         );
     }
 

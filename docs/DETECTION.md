@@ -27,19 +27,22 @@ packet as a client falls behind) and the **arrival timing**. Most detection keys
 Packet loss is counted per group of **256 messages**, in the server/opponent → you direction, and reported when it
 moves by more than 4 points.
 
-## Input delay and clock drift
+## Input delay
 
-The two modes expose different things, so they get different names. Peer-to-peer gives a real round trip, reported as
-**input delay**. Client-server gives only **clock drift**, plus the experimental **input echo**.
+Both modes report the primary delay metric under one label, **input delay** — it is what the player feels, and keeping
+one name across modes is less confusing. What it is measured from differs by mode, and that mechanism is kept here:
+peer-to-peer measures a real round trip; client-server measures the server's **send-clock drift** (there is no direct
+opponent round trip), plus the experimental **input echo**.
 
-### Client-server: clock drift
+### Client-server: input delay (measured as send-clock drift)
 
 In client-server you only see the Konami relay, never the opponent. You and the server each send one numbered packet per
 tick, at the same fixed rate. The tool compares the two counters and reports how far the clocks have moved apart since
-the best moment of the match. A step means one side's clock paused and the other's did not.
+the best moment of the match — surfaced as **input delay**, since that divergence is what lands on your inputs. A step
+means one side's clock paused and the other's did not.
 
-- Reported per minute as **`clock drift — floor F ms · peak P ms`**: the lowest and highest level that minute.
-- A sustained move is coalesced into a single **`clock drift change: +N ms → now C ms`** event, so a continuous climb
+- Reported per minute as **`input delay — floor F ms · peak P ms`**: the lowest and highest level that minute.
+- A sustained move is coalesced into a single **`input delay change: +N ms → now C ms`** event, so a continuous climb
   is one line, not a stream of them. (It fires on a reversal of ~30 ms or once the value settles.)
 - Quantised to slots, so it moves in ~18–19 ms steps.
 - Reported only while the decoded sequence advances at the expected rate; otherwise it is hidden rather than guessed.

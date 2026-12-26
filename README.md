@@ -10,7 +10,7 @@ Runs on **Windows and Linux**. Free and open source.
 
 eFootball shows you five bars, and then your passes arrive half a second late. This tool watches the game's network
 traffic so you can see what is actually going on: which server you got (or which opponent, in peer-to-peer), the
-latency, the packet loss, input delay or clock drift, and — when something is manipulating the connection — the network
+latency, the packet loss, the input delay, and — when something is manipulating the connection — the network
 signature it leaves behind, for the whole match.
 
 Best part: the server location and latency show up **before you accept the match**. Too far, too laggy? Decline it

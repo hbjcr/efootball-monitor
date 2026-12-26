@@ -959,7 +959,7 @@ impl Monitor {
             let jit = self.jitter_clause();
             let tp = self.throughput_clause();
             out(format!(
-                "  {DIM}{}{RESET}  clock drift — floor {floor} ms · peak {peak} ms{echo}{jit}{tp}\n",
+                "  {DIM}{}{RESET}  input delay — floor {floor} ms · peak {peak} ms{echo}{jit}{tp}\n",
                 fmt_hm(ts),
             ));
             self.delay_recap_start = ts;
@@ -1064,7 +1064,7 @@ impl Monitor {
             v.push((
                 "clock_drift",
                 format!(
-                    "Clock drift - ping flat (~{} ms avg, {}-{} ms) but the server's clock and yours moved apart, {why}: avg {} ms, peak {} ms, floor {} ms, {} rises vs {} recoveries. Cause and effect on play not known",
+                    "Input delay - ping flat (~{} ms avg, {}-{} ms) but the server's clock and yours moved apart (send-clock drift), {why}: avg {} ms, peak {} ms, floor {} ms, {} rises vs {} recoveries. Cause and effect on play not known",
                     i.avg, i.min, i.max, avg, peak, floor, inc, dec,
                 ),
             ));
@@ -1273,7 +1273,7 @@ impl Monitor {
                 String::new()
             }
         } else if self.delay.valid() {
-            format!("  {DIM}clock drift{RESET} {} ms", self.delay.cur_ms())
+            format!("  {DIM}input delay{RESET} {} ms", self.delay.cur_ms())
         } else {
             String::new()
         };
@@ -1313,7 +1313,7 @@ impl Monitor {
             };
             let delay = if self.delay.valid() {
                 format!(
-                    " - clock drift — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
                     self.delay.avg_ms(),
                     self.delay.peak_ms(),
                     self.delay.increases(),
@@ -1467,7 +1467,7 @@ impl Monitor {
                 let clean = if i.p2p {
                     "No clear network manipulation this match - the packet stream looked clean. (Receive-side or engine cheats leave no network signature.)"
                 } else {
-                    "No large clock drift this match. (In client-server you see only the relay, not the opponent, so manipulation on their side can leave no readable trace; receive-side/engine cheats leave none either.)"
+                    "No large input delay this match. (In client-server you see only the relay, not the opponent, so manipulation on their side can leave no readable trace; receive-side/engine cheats leave none either.)"
                 };
                 out(format!("  {DIM}{clean}{RESET}\n"));
             } else {
