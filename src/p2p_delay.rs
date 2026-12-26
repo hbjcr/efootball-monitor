@@ -20,6 +20,7 @@
 //!
 //! These offsets are reverse-engineered and undocumented by Konami.
 
+use crate::delay::Phase;
 use crate::overlay::Flash;
 use crate::util::Micros;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -223,6 +224,13 @@ pub struct P2pDelay {
     m_min_rate: u32,
     // per-period accumulators
     in_unwrap: Unwrap,
+    out_unwrap: Unwrap,
+    // Send-clock phase for each side (same gauge as client-server; see crate::delay).
+    // `you` from our own outbound seq vs wall clock (clean); `opp` from their inbound
+    // seq vs arrival (EMA-smoothed, so holds show as transient spikes). Reads ~0 in
+    // steady play, rises when that client's schedule falls behind.
+    you_phase: Phase,
+    opp_phase: Phase,
     last_in_ts: Option<Micros>,
     p_first: Option<i64>,
     p_max: Option<i64>,
@@ -280,6 +288,9 @@ impl P2pDelay {
             m_collapse_s: 0,
             m_min_rate: u32::MAX,
             in_unwrap: Unwrap::default(),
+            out_unwrap: Unwrap::default(),
+            you_phase: Phase::default(),
+            opp_phase: Phase::default(),
             last_in_ts: None,
             p_first: None,
             p_max: None,
@@ -348,6 +359,19 @@ impl P2pDelay {
     /// Monotonic — a lifetime total for the match summary, not the live overlay.
     pub fn cum_stall_ms(&self) -> i64 {
         self.cum_stall_ms
+    }
+
+    /// Our client's send-clock deviation in ms (how far our own send schedule is
+    /// moving right now), or None before it has settled. Mirrors the client-server
+    /// `clocks you` readout; ~0 in steady play, rises when our client falls behind.
+    pub fn you_slip_ms(&self) -> Option<i64> {
+        self.you_phase.ms()
+    }
+
+    /// The opponent's send-clock deviation in ms (their seq vs our arrival clock),
+    /// EMA-smoothed. Mirrors the client-server `clocks server` readout.
+    pub fn opp_slip_ms(&self) -> Option<i64> {
+        self.opp_phase.ms()
     }
 
     /// Live overlay lag: inbound stall time within the last [`LAG_WINDOW_US`], in ms.
@@ -421,6 +445,11 @@ impl P2pDelay {
         if !self.enabled || d.len() < 6 || d[0] != 0 || d[1] != 0 {
             return None;
         }
+        // Our own send-clock phase: our seq vs our transmit clock (no network noise).
+        if let Some(raw) = u16be(d, 2) {
+            let seq = self.out_unwrap.push(raw);
+            self.you_phase.push(ts, seq);
+        }
         if d[4] & 0x80 != 0 {
             if self.out_probes.len() > MAX_OUTSTANDING {
                 self.out_probes.clear();
@@ -453,6 +482,8 @@ impl P2pDelay {
         }
         let raw = u16be(d, 2)?;
         let seq = self.in_unwrap.push(raw);
+        // Opponent send-clock phase: their seq vs our arrival clock.
+        self.opp_phase.push(ts, seq);
         // Inbound throughput, per 1-second bucket. A sustained low (but non-zero)
         // packet rate is a bandwidth cap; a full stall is a hold, counted below.
         let bucket = ts / 1_000_000;

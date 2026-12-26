@@ -219,7 +219,7 @@ pub struct DelayTracker {
 /// spikes, then settles back as the slow one catches up. So it answers "which
 /// clock just moved", not "how much has banked since kickoff".
 #[derive(Default)]
-struct Phase {
+pub(crate) struct Phase {
     anchor: Option<(Micros, i64)>,
     fast: f64,
     slow: f64,
@@ -231,7 +231,7 @@ impl Phase {
     const FAST: f64 = 0.02;
     const SLOW: f64 = 0.0005;
 
-    fn push(&mut self, ts: Micros, seq: i64) {
+    pub(crate) fn push(&mut self, ts: Micros, seq: i64) {
         match self.anchor {
             None => self.anchor = Some((ts, seq)),
             Some((t0, s0)) => {
@@ -249,7 +249,7 @@ impl Phase {
     }
     /// Deviation of the fast level from the slow one (ms): how much this clock is
     /// moving right now. ~0 in steady play.
-    fn ms(&self) -> Option<i64> {
+    pub(crate) fn ms(&self) -> Option<i64> {
         self.have.then(|| (self.fast - self.slow).round() as i64)
     }
 }

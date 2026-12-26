@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0-beta.4 — 2026-12-25
+
+* **New: the `clocks` line now works in peer-to-peer too, so the overlay reads the
+  same way in both modes.** P2P matches now show `clocks   you +N ms   opp +M ms`,
+  the direct analogue of the client-server `clocks   you +N ms   server +M ms`:
+  each side's send-clock deviation from its own steady rate, using the identical
+  fast-EMA−slow-EMA gauge. `you` is computed from your own outbound sequence vs your
+  transmit clock (clean, no network noise); `opp` from the opponent's inbound sequence
+  vs arrival (EMA-smoothed, so delivery holds show as transient spikes).
+
+  This fills the P2P blind spot: holds, lag, input delay and jitter all describe the
+  *stream*, but none showed the client itself **falling behind in simulation time** —
+  the thing the client-server clock drift makes obvious. In P2P each peer's packet
+  sequence advances with its simulation tick, so a client that gets behind emits
+  sequence slower than wall-clock, and the `clocks` line now surfaces it live. The
+  fast−slow gauge cancels the benign crystal-skew between two PCs (the slow EMA
+  absorbs it) and shows only the stepped, one-directional slip that manipulation
+  produces. Reads ~0 in calm play, spikes while a clock is moving, settles back.
+
 ## 0.2.0-beta.3 — 2026-12-25
 
 * **Fix: the overlay `clocks` line now reports live movement, not a since-kickoff running total.** Each side (`clocks

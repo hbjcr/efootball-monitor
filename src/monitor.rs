@@ -352,12 +352,12 @@ impl Monitor {
                     0
                 },
                 clk_cli_ms: if i.p2p {
-                    None
+                    self.p2p_delay.you_slip_ms()
                 } else {
                     self.delay.client_slip_ms()
                 },
                 clk_srv_ms: if i.p2p {
-                    None
+                    self.p2p_delay.opp_slip_ms()
                 } else {
                     self.delay.server_slip_ms()
                 },
