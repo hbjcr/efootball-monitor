@@ -80,6 +80,9 @@ pub enum Flash {
     GapUp,
     /// The clock gap narrowed by a step (recovered toward even).
     GapDown,
+    /// A packet whose sequence stalled or jumped relative to the clock (the opponent
+    /// held frames then released them) — the per-packet gap-steering signature.
+    Slip,
 }
 
 impl Flash {
@@ -99,6 +102,7 @@ impl Flash {
             Flash::Manip => 0xf87171,                        // red (same as the indicator)
             Flash::GapUp => 0xf59e0b,                        // amber (gap widening)
             Flash::GapDown => 0x4ade80,                      // green (gap recovering)
+            Flash::Slip => 0xe879f9,                         // magenta (seq-vs-clock slip)
         }
     }
 
@@ -120,6 +124,7 @@ impl Flash {
             Flash::Manip => "MANIP",
             Flash::GapUp => "GAP \u{2191}",
             Flash::GapDown => "GAP \u{2193}",
+            Flash::Slip => "SLIP",
         }
     }
 }
@@ -1040,5 +1045,62 @@ mod tests {
         assert_eq!(Flash::DelayDown.label(), "DELAY \u{2193}");
         assert_eq!(Flash::DriftUp.label(), "DRIFT \u{2191}");
         assert_eq!(Flash::DriftDown.label(), "DRIFT \u{2193}");
+    }
+
+    // ---- consistency tests: the indicators must agree across the overlay ----
+
+    fn match_status(p2p: bool, clk_cli: i64, clk_srv: i64) -> Status {
+        Status::Match {
+            p2p,
+            provider: String::new(),
+            area: String::new(),
+            ip: String::new(),
+            port: 0,
+            latency: 50,
+            loss: 0.0,
+            delay_ms: Some(0),
+            lag_ms: Some(0),
+            kbps_in: 0.0,
+            kbps_out: 0.0,
+            opp_pkt_b: 0,
+            clk_cli_ms: Some(clk_cli),
+            clk_srv_ms: Some(clk_srv),
+            reg_cycles: 0,
+            reg_period_ms: 0,
+        }
+    }
+
+    #[test]
+    fn clocks_total_equals_you_minus_other() {
+        // The (total: …) on the clocks line is always you − opp/server, both modes,
+        // including a large negative client-server gap.
+        assert!(lines(&match_status(true, 123, 10))[4].ends_with("(total: +113 ms)"));
+        assert!(lines(&match_status(false, 12, 3751))[4].ends_with("(total: -3739 ms)"));
+    }
+
+    #[test]
+    fn every_flash_kind_is_wired() {
+        // Each flash kind must have a label and a color, so a new kind can't ship
+        // half-wired (no silent blank/black flash).
+        for k in [
+            Flash::Hold,
+            Flash::Starve,
+            Flash::Spike,
+            Flash::Bunch,
+            Flash::Reorder,
+            Flash::Dup,
+            Flash::DelayUp,
+            Flash::DelayDown,
+            Flash::DriftUp,
+            Flash::DriftDown,
+            Flash::Sync,
+            Flash::Manip,
+            Flash::GapUp,
+            Flash::GapDown,
+            Flash::Slip,
+        ] {
+            assert!(!k.label().is_empty(), "{k:?} needs a label");
+            assert!(k.rgb() != 0, "{k:?} needs a color");
+        }
     }
 }

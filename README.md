@@ -141,7 +141,9 @@ hide it until the next match). It shows, top to bottom:
 - the mode and cloud provider (`CLIENT-SERVER  ·  Google Cloud us-west2`, or `PEER-TO-PEER`);
 - the server or opponent location;
 - the IP and port (hidden with `--no-show-ip`);
-- a stats line, on its own row: `ping N ms`, packet loss, `input delay N ms` (both modes), and `update holdup N ms`;
+- a stats line, on its own row: `ping N ms` (network round-trip), packet loss, `input delay N ms` (both modes — the
+  induced clock gap between the two sides, so a manipulation that steers the clock shows here even with a flat ping), and
+  `update holdup N ms`;
 - a **clocks** line in both modes — `clocks  you +N ms   server +M ms   (total: Z ms)` in client-server,
   `clocks  you +N ms   opp +M ms   (total: Z ms)` in peer-to-peer — showing how far each side's send clock is *currently*
   deviating from its own steady rate (fast EMA minus slow EMA), so each side reads near 0 in calm play and spikes only
@@ -162,9 +164,10 @@ hide it until the next match). It shows, top to bottom:
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `GAP ↑`/`GAP ↓` (the
-  clock gap stepping, the live signal of gap-steering), a `MANIP` (a confirmed network-manipulation instance), a detected
-  signature — pop up briefly as they happen.
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `SLIP` (a packet whose
+  sequence stalled or jumped relative to the clock — the opponent holding then releasing frames, the per-packet
+  gap-steering signature), a `GAP ↑`/`GAP ↓` (the clock gap stepping), a `MANIP` (a confirmed network-manipulation
+  instance), a detected signature — pop up briefly as they happen.
 
 The chart history resets at the start of each match.
 
@@ -377,7 +380,8 @@ them to Logstash/Elasticsearch, raise a notification, or trigger anything else. 
 | `ping_spike` | ping crossed `--max-ping` | `ping_ms` |
 | `signature` | a network-manipulation signature was detected | `kind`, `message` |
 | `clock_gap_change` | the clock gap (`you − opp/server`, the overlay's `total`) stepped by ≥100 ms | `delta_ms` (signed), `total_ms` |
-| `regulation` | clock-regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
+| `slip` | one or more SLIP packets occurred (a sequence that stalled/jumped vs the clock); coalesced to at most one per second | `total` (match SLIP count so far) |
+| `network_manipulation` | clock regulation (sawtooth/ratchet) confirmed — automated one-sided manipulation | `shape` (`sawtooth` P2P / `ratchet` C-S), `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives` (`you` or `other`) |
 | `match_end` | the match ended (≥ 60 s) | `duration_s`, `ping_avg`, `ping_min`, `ping_max`, `loss_pct`, `delay_peak_ms` |
 
 Every event also carries: `event`, `time` (HH:MM:SS), `t_us` (capture time in microseconds), `mode`
