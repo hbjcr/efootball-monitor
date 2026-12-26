@@ -206,6 +206,8 @@ pub struct Monitor {
     regulator: crate::regulator::Regulator,
     /// Last match-second the regulator was sampled (steady ~1 Hz).
     last_reg_s: i64,
+    /// Whether the regulation call-out has been announced live this match (once).
+    reg_announced: bool,
     /// Experimental: input delay and stream manipulation (peer-to-peer only).
     p2p_delay: crate::p2p_delay::P2pDelay,
     /// Start of the current peer-to-peer recap period (match time).
@@ -258,6 +260,7 @@ impl Monitor {
             holdup: crate::holdup::Holdup::default(),
             regulator: crate::regulator::Regulator::default(),
             last_reg_s: 0,
+            reg_announced: false,
             p2p_delay: crate::p2p_delay::P2pDelay::new(),
             p2p_delay_recap_start: 0,
             jitter: crate::jitter::Jitter::default(),
@@ -469,6 +472,40 @@ impl Monitor {
             );
         } else if self.delay.valid() {
             self.regulator.sample_level(Some(self.delay.cur_ms()), ts);
+        }
+        // Announce the regulation call-out live (once), the moment it confirms —
+        // so it reaches the console and any --hook, not just the match summary.
+        if !self.reg_announced && self.regulator.confirmed() {
+            self.reg_announced = true;
+            let shape = if self.info.p2p { "sawtooth" } else { "ratchet" };
+            out(format!(
+                "  {RED}!{RESET} {} CONFIRMED automated network manipulation - clock regulation ({shape}), {} cycles, ~{}s cycle, one-sided\n",
+                fmt_hm(ts),
+                self.regulator.cycles(),
+                self.regulator.period_ms() / 1000,
+            ));
+            self.hook(
+                "regulation",
+                ts,
+                vec![
+                    ("shape", Val::Str(shape.into())),
+                    ("cycles", Val::Int(self.regulator.cycles() as i64)),
+                    ("period_ms", Val::Int(self.regulator.period_ms())),
+                    ("floor_ms", Val::Int(self.regulator.floor_ms())),
+                    ("amp_ms", Val::Int(self.regulator.amp_ms())),
+                    (
+                        "drives",
+                        Val::Str(
+                            if self.regulator.driving_you() {
+                                "you"
+                            } else {
+                                "other"
+                            }
+                            .into(),
+                        ),
+                    ),
+                ],
+            );
         }
     }
 
@@ -706,6 +743,7 @@ impl Monitor {
             self.holdup.reset(); // both modes
             self.regulator.reset(true); // both modes
             self.last_reg_s = 0;
+            self.reg_announced = false;
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();
@@ -946,7 +984,9 @@ impl Monitor {
                 "delay_change",
                 ts,
                 vec![
-                    ("metric", Val::Str("clock_drift".into())),
+                    // Consistent with the user-facing label; the `mode` field (c-s)
+                    // and the context clause carry the send-clock-drift mechanism.
+                    ("metric", Val::Str("input_delay".into())),
                     ("delta_ms", Val::Int(delta)),
                     ("current_ms", Val::Int(cur)),
                     ("context", Val::Str(clean)),
@@ -1612,6 +1652,9 @@ impl Monitor {
         if self.info.active {
             self.match_end();
         }
+        // Drain the hook worker so end-of-match events (match_end, a late
+        // regulation call-out) actually run before the process exits.
+        self.hooks.shutdown();
     }
 
     pub fn tick(&mut self, now: Micros) {

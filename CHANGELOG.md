@@ -9,6 +9,14 @@
   renamed **`update holdup`** and is now computed in **both** modes: accumulated dead air in
   the stream you receive (opponent in P2P, relay download in C-S) — time the other side's
   game-state updates failed to arrive on schedule. `ping` is unchanged (already consistent).
+* **Hooks: new `regulation` event, and a fix so `match_end` always fires.** The confirmed
+  clock-regulation call-out now also fires a `regulation` hook event (fields: `shape`,
+  `cycles`, `period_ms`, `floor_ms`, `amp_ms`, `drives`) the moment it confirms, so it
+  reaches `--hook` consumers, not just the summary. Fixed a bug where end-of-match events
+  (`match_end`, a late `regulation`) were dropped: the hook worker is now drained and joined
+  on shutdown instead of dying with the process. `delay_change`'s `metric` field is now
+  `input_delay` in both modes (was `clock_drift` in C-S), matching the label; the `mode`
+  field still distinguishes the two.
 * **New: clock-regulation detector — the automated "sawtooth" cheat.** Detects a
   controller that holds a one-sided timing advantage by re-injecting delay whenever
   it decays back toward a setpoint. Works in **both** modes off the send clocks:
