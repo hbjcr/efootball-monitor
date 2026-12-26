@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.0-beta.4 — 2026-12-25
+
+* **New: the `clocks` line now works in peer-to-peer too, so the overlay reads the
+  same way in both modes.** P2P matches now show `clocks   you +N ms   opp +M ms`,
+  the direct analogue of the client-server `clocks   you +N ms   server +M ms`:
+  each side's send-clock deviation from its own steady rate, using the identical
+  fast-EMA−slow-EMA gauge. `you` is computed from your own outbound sequence vs your
+  transmit clock (clean, no network noise); `opp` from the opponent's inbound sequence
+  vs arrival (EMA-smoothed, so delivery holds show as transient spikes).
+
+  This fills the P2P blind spot: holds, lag, input delay and jitter all describe the
+  *stream*, but none showed the client itself **falling behind in simulation time** —
+  the thing the client-server clock drift makes obvious. In P2P each peer's packet
+  sequence advances with its simulation tick, so a client that gets behind emits
+  sequence slower than wall-clock, and the `clocks` line now surfaces it live. The
+  fast−slow gauge cancels the benign crystal-skew between two PCs (the slow EMA
+  absorbs it) and shows only the stepped, one-directional slip that manipulation
+  produces. Reads ~0 in calm play, spikes while a clock is moving, settles back.
+
+## 0.2.0-beta.3 — 2026-12-25
+
+* **Fix: the overlay `clocks` line now reports live movement, not a since-kickoff running total.** Each side (`clocks
+  you +N ms   server +M ms`) is now the *current* deviation of that send clock from its own steady rate (a fast EMA
+  minus a slow EMA of its slip). In calm play both read near 0 even after a long match, and they spike only while a
+  clock is actually moving (a pause, a stall, a ratchet step), then settle back toward 0. This removes the confusing
+  case where the clocks read e.g. `you +2642 ms / server +985 ms` while `clock drift` was `0 ms`: those large numbers
+  were accumulated slip, not a live divergence. `clock drift` is unchanged — it remains the accumulated divergence from
+  the match's best moment; the clocks line is now the instantaneous rate of change behind it.
+* **Fix: the overlay `lag` reading is now a live gauge, not a running total.** On the overlay, P2P `lag` is now the
+  inbound stall time within the **last 15 seconds**, so it rises during a throttle burst and falls back toward 0 as
+  clean packets arrive — like real lag. It previously showed the match-cumulative stall, which could only ever climb
+  (an odometer on a dashboard). The cumulative total is retained for the per-minute recap and match summary
+  (`lag N ms (match)`), where a lifetime total is what you want. This makes **every overlay stat a live gauge** —
+  ping, loss (per-group), clock drift, input delay, send rates, the clocks line and now lag all rise and fall with
+  current conditions; cumulative figures live only in the summary.
+* **New: lag is shown in milliseconds** (overlay, recap and summary) instead of `X.Xs`, matching the units used
+  everywhere else.
+* **Change: the match-summary line is highlighted** (bold green) so it stands out from the per-minute recap above it.
+* **Change: the drift-change beep now fires on reductions too.** With `--sound`, the overlay beeps when clock drift (or
+  input delay) *falls*, not only when it rises, so you hear recoveries as well as spikes.
+
 ## 0.2.0-beta.2 — 2026-12-25
 
 * **New: event hooks (`--hook`).** Run any command when the monitor detects an event — log to a database, push to
