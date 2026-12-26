@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.2.0-beta.6 — 2026-12-25
+## 0.2.0-beta.7 — 2026-12-26
+
+* **Network manipulation now flashes on the overlay.** Previously the detector only
+  updated the persistent `⚠ NETWORK MANIPULATION` line and the console/hook — it never
+  fired an overlay event, so nothing flashed when manipulation was detected even though
+  the other event flashes worked. A new `MANIP` flash now fires on **each** detected
+  injection instance (once confirmed), so manipulation shows live in the event strip like
+  the packet events do.
 
 * **Overlay rebuilt for clarity — every readout on its own row, nothing overlapping.**
   The window is wider (560 px) and each line stands alone, top to bottom: mode header,

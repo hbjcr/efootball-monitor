@@ -162,8 +162,8 @@ hide it until the next match). It shows, top to bottom:
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
-- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a packet-loss jump, a detected signature —
-  pop up briefly as they happen.
+- live **event flashes** — an input-delay change, a `SYNC` (engine resync), a `HOLD`/`STARVE`, a `MANIP` (a
+  network-manipulation instance), a detected signature — pop up briefly as they happen.
 
 The chart history resets at the start of each match.
 
