@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.2.0-beta.10 — 2026-12-26
+## 0.2.0-beta.11 — 2026-12-26
+
+* **New signature: frame-rate modulation.** A third manipulation method, found in a capture
+  where the opponent's per-packet `SLIP`/`HOLD` signatures were being filtered out yet the
+  clock still regulated. The opponent paces their stream a few frames/second slow (~50–52/s
+  vs the 54/s nominal) with zero loss and no anomalous packets — every frame arrives on time
+  and in order, there are just ~5% fewer of them. That sustained deficit accrues one-sided
+  into the clock gap exactly like hold-and-release, but there is nothing to block
+  packet-by-packet. The tool now flags it: `Frame-rate modulation - opponent's send rate held
+  near N/s (normal ~54/s) for Ms, loss near zero`, when the inbound rate sits below 53/s (but
+  above a collapse) for ≥20 s with loss under 1%.
 
 * **Fix: P2P input delay swung by thousands of ms and didn't match the log.** beta.9 based
   P2P input delay on the clock gap `you − opponent`, but *our own* send clock (`you`) turned

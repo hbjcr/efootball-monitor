@@ -35,6 +35,8 @@ const SLIP_MS: f64 = 40.0; // per-packet seq-vs-clock jump (hold/release) counte
 const PAUSE_MS: i64 = 250; // an inbound gap this large is a pause/resync: re-anchor the phase
 const MAX_OUTSTANDING: usize = 256;
 const RATE_LOW: u32 = 35; // inbound packets/s below this (and >0) = throttled throughput
+const RATE_NOMINAL: u32 = 53; // packets/s below this (but >= RATE_LOW) = mild frame-rate throttle
+const THROTTLE_MIN_S: u32 = 20; // seconds of mild throttle before it is called out as a signature
 const WARMUP_BUCKETS: u32 = 3; // skip the first few seconds (stream ramp-up)
 const BUCKET_UNSET: i64 = i64::MIN;
 
@@ -87,6 +89,8 @@ pub struct P2pReport {
     pub reorder: u32,
     pub collapse_s: u32,
     pub min_rate: u32,
+    pub throttle_s: u32,
+    pub throttle_avg: u32,
     pub cum_stall_ms: i64,
     pub peak_ms: i64,
     pub baseline_ms: i64,
@@ -131,6 +135,20 @@ pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<Signature> {
             format!(
                 "Bandwidth cap (sustained throughput collapse) - inbound rate held near {}/s (normal ~54/s) for {}s",
                 r.min_rate, r.collapse_s,
+            ),
+        ));
+    }
+    // Mild, sustained send-rate reduction (below 54/s but not a collapse) with loss
+    // near zero: frame-rate modulation. No packet is anomalous — the opponent just
+    // paces the stream a few frames/s slow, which accrues one-sided into the clock gap.
+    // Frames are withheld by slowing, not dropped, so there is nothing to block
+    // packet-by-packet (this is what survives a SLIP/hold-and-release filter).
+    if r.throttle_s >= THROTTLE_MIN_S && r.worst_loss < 1.0 {
+        v.push((
+            "rate_modulation",
+            format!(
+                "Frame-rate modulation - opponent's send rate held near {}/s (normal ~54/s) for {}s, loss near zero (frames withheld by slowing the stream, not dropped)",
+                r.throttle_avg, r.throttle_s,
             ),
         ));
     }
@@ -229,6 +247,8 @@ pub struct P2pDelay {
     buckets_seen: u32,
     m_collapse_s: u32,
     m_min_rate: u32,
+    m_throttle_s: u32,
+    m_throttle_sum: u32,
     // per-period accumulators
     in_unwrap: Unwrap,
     out_unwrap: Unwrap,
@@ -297,6 +317,8 @@ impl P2pDelay {
             buckets_seen: 0,
             m_collapse_s: 0,
             m_min_rate: u32::MAX,
+            m_throttle_s: 0,
+            m_throttle_sum: 0,
             in_unwrap: Unwrap::default(),
             out_unwrap: Unwrap::default(),
             you_phase: Phase::default(),
@@ -425,6 +447,12 @@ impl P2pDelay {
             if c > 0 && c < RATE_LOW {
                 self.m_collapse_s += 1;
                 self.m_min_rate = self.m_min_rate.min(c);
+            } else if (RATE_LOW..RATE_NOMINAL).contains(&c) {
+                // Mild, sustained rate reduction (below 54/s but not a collapse): a
+                // frame-rate-modulation throttle. No packet is anomalous — the stream
+                // is just paced slightly slow, which accrues into the clock gap.
+                self.m_throttle_s += 1;
+                self.m_throttle_sum += c;
             }
         }
     }
@@ -443,6 +471,11 @@ impl P2pDelay {
             } else {
                 self.m_min_rate
             },
+            throttle_s: self.m_throttle_s,
+            throttle_avg: self
+                .m_throttle_sum
+                .checked_div(self.m_throttle_s)
+                .unwrap_or(0),
             cum_stall_ms: self.cum_stall_ms,
             peak_ms: self.rtt_peak,
             baseline_ms: if self.m_baseline == i64::MAX {
@@ -883,6 +916,8 @@ mod tests {
             reorder: 0,
             collapse_s: 0,
             min_rate: 0,
+            throttle_s: 0,
+            throttle_avg: 0,
             cum_stall_ms: 16_200,
             peak_ms: 208,
             baseline_ms: 56,
@@ -957,6 +992,33 @@ mod tests {
         assert!(likely_cheats(&r, 600)
             .iter()
             .any(|s| s.1.contains("Bandwidth cap")));
+    }
+
+    #[test]
+    fn frame_rate_modulation_named() {
+        // A mild, sustained sub-54/s rate with near-zero loss is frame-rate modulation —
+        // the method that survives a SLIP/hold-and-release filter (no anomalous packets).
+        let r = P2pReport {
+            throttle_s: 60,
+            throttle_avg: 51,
+            worst_loss: 0.1,
+            have_delay: true,
+            ..Default::default()
+        };
+        assert!(likely_cheats(&r, 600)
+            .iter()
+            .any(|s| s.1.contains("Frame-rate modulation")));
+        // Loss present => frames were dropped, not withheld by slowing: not this signature.
+        let lossy = P2pReport {
+            throttle_s: 60,
+            throttle_avg: 51,
+            worst_loss: 5.0,
+            have_delay: true,
+            ..Default::default()
+        };
+        assert!(!likely_cheats(&lossy, 600)
+            .iter()
+            .any(|s| s.1.contains("Frame-rate modulation")));
     }
 
     #[test]

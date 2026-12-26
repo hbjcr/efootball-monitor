@@ -157,6 +157,20 @@ Input delay jumps far above the match baseline. Reported with the peak and the b
 The stream you **receive** sits sustained well below the stream you **send** (see Send rate). A cap on the inbound rate
 that isn't matched on the outbound side.
 
+### Frame-rate modulation (peer-to-peer visible)
+
+The subtlest of the clock-steering methods, and the one that survives a per-packet `SLIP`/hold-and-release filter. The
+opponent paces their stream a few frames/second **slow** — ~50–52/s against the 54/s nominal — with **no anomalous
+packets at all**: every frame arrives on time (inter-arrival under the 70 ms hold threshold), in order, with near-zero
+loss. There is no hold to catch, no seq-vs-clock jump (`SLIP`), nothing to drop. There are simply ~5% fewer frames per
+second, and that sustained deficit accrues one-sided into the clock gap exactly like a hold-and-release ramp (≈2–3
+frames/s × tens of seconds ≈ a second-plus of clock lead per cycle). Because the frames are withheld by *slowing the
+stream* rather than dropping or holding them, nothing can be blocked packet-by-packet — you would have to block normal,
+on-time packets. Reported as `Frame-rate modulation` with the held rate and the seconds spent below nominal; fires when
+the inbound rate sits below 53/s (but above a collapse) for ≥20 s with loss under 1%. The resulting one-sided clock
+sawtooth is still caught by the regulation detector regardless of which method produced it — the detector works on the
+*shape of the gap*, not the packets, which is why it holds up as attackers change methods.
+
 ## Engine sync windows
 
 Separate from the signatures, the tool reports engine **resyncs**: the stream pausing (a hold over ~70 ms) immediately
