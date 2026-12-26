@@ -208,33 +208,49 @@ pub struct DelayTracker {
     dn_phase: Phase,
 }
 
-/// Tracks how far one side's packet clock has slipped behind the nominal rate
-/// since its first packet, as a smoothed millisecond value. A clock that pauses
-/// slips positive; a steady clock stays near zero.
+/// Tracks whether one side's packet clock is *moving* right now, as ms.
+///
+/// The raw quantity is cumulative slip from the nominal 54 pkt/s since the first
+/// packet — but that only grows at stoppages and otherwise holds, so its absolute
+/// value is a large, confusing constant mid-match (e.g. +2642 ms while nothing is
+/// wrong). What is useful live is the *deviation* from each side's own recent
+/// level: a fast EMA minus a slow one. In calm play both track together and this
+/// reads ~0; when a clock pauses, the fast EMA jumps ahead of the slow and it
+/// spikes, then settles back as the slow one catches up. So it answers "which
+/// clock just moved", not "how much has banked since kickoff".
 #[derive(Default)]
 struct Phase {
     anchor: Option<(Micros, i64)>,
-    ema: f64,
+    fast: f64,
+    slow: f64,
     have: bool,
 }
 
 impl Phase {
+    // ~1 s and ~40 s time constants at 54 pkt/s.
+    const FAST: f64 = 0.02;
+    const SLOW: f64 = 0.0005;
+
     fn push(&mut self, ts: Micros, seq: i64) {
         match self.anchor {
             None => self.anchor = Some((ts, seq)),
             Some((t0, s0)) => {
                 let slip = (ts - t0) as f64 / 1000.0 - (seq - s0) as f64 * SLOT_MS;
                 if self.have {
-                    self.ema += 0.02 * (slip - self.ema);
+                    self.fast += Self::FAST * (slip - self.fast);
+                    self.slow += Self::SLOW * (slip - self.slow);
                 } else {
-                    self.ema = slip;
+                    self.fast = slip;
+                    self.slow = slip;
                     self.have = true;
                 }
             }
         }
     }
+    /// Deviation of the fast level from the slow one (ms): how much this clock is
+    /// moving right now. ~0 in steady play.
     fn ms(&self) -> Option<i64> {
-        self.have.then(|| self.ema.round() as i64)
+        self.have.then(|| (self.fast - self.slow).round() as i64)
     }
 }
 
@@ -289,9 +305,9 @@ impl DelayTracker {
     pub fn decreases(&self) -> u32 {
         self.n_decreases
     }
-    /// Your client's send-clock slip in ms (how far it has fallen behind the fixed
-    /// rate since kickoff), or `None` before it is measured. The server's value is
-    /// `server_slip_ms`; the gap between them is the clock drift.
+    /// How much your client's send clock is moving right now, in ms (fast-vs-slow
+    /// deviation; ~0 in steady play, spikes when your clock pauses). `None` before
+    /// it is measured. The server's is `server_slip_ms`.
     pub fn client_slip_ms(&self) -> Option<i64> {
         (self.state == State::Valid)
             .then(|| self.up_phase.ms())

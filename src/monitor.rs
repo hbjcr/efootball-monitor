@@ -23,7 +23,7 @@ use crate::packet::UdpPacket;
 use crate::speed::{is_speed_port, SpeedServers};
 use crate::util::{
     fmt_clock, fmt_duration, fmt_full, fmt_hm, fmt_hms, fmt_ms, out, rule, sparkline, status_line,
-    verdict, Micros, BOLD, DIM, RESET, YELLOW,
+    verdict, Micros, BOLD, DIM, GREEN, RESET, YELLOW,
 };
 
 pub const PORT_ICMP_ONLY: u16 = 5735; // 0x1667: probe with ICMP instead of TCP
@@ -943,14 +943,10 @@ impl Monitor {
     }
 
     /// A live input-delay (P2P) or clock-drift (C-S) change line: increased or recovered, with the current total.
-    /// Rings the terminal bell on an increase when sound is enabled.
+    /// Rings the terminal bell on any sustained change (up or down) when sound is on.
     fn delay_change_line(&self, ts: Micros, cur: i64, delta: i64, ctx: &str) -> String {
         let sign = if delta > 0 { "+" } else { "−" };
-        let bell = if delta > 0 && self.cfg.sound {
-            "\x07"
-        } else {
-            ""
-        };
+        let bell = if self.cfg.sound { "\x07" } else { "" };
         format!(
             "{bell}  {YELLOW}!{RESET} {} {} change: {sign}{} ms → now {cur} ms{ctx}\n",
             fmt_hm(ts),
@@ -1183,6 +1179,10 @@ impl Monitor {
         if s.holds > 0 {
             extra += &format!(", {} holds", s.holds);
         }
+        let lag = self.p2p_delay.cum_stall_ms();
+        if lag > 0 {
+            extra += &format!(", lag {lag} ms");
+        }
         if s.dups > 0 {
             extra += &format!(", {} dup", s.dups);
         }
@@ -1283,17 +1283,18 @@ impl Monitor {
                 )
             } else if i.p2p && self.p2p_delay.have_delay() {
                 format!(
-                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries (match)",
+                    " - input delay — avg {} ms · peak {} ms · {} rises · {} recoveries · lag {} ms (match)",
                     self.p2p_delay.avg_ms(),
                     self.p2p_delay.peak_ms(),
                     self.p2p_delay.increases(),
                     self.p2p_delay.decreases(),
+                    self.p2p_delay.cum_stall_ms(),
                 )
             } else {
                 String::new()
             };
             out(format!(
-                "  Match over - {} - {ping} - worst loss {:.1}%{delay}\n",
+                "  {GREEN}Match over - {} - {ping}{GREEN} - worst loss {:.1}%{delay}{RESET}\n",
                 fmt_duration(elapsed),
                 i.max_loss
             ));

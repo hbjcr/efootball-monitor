@@ -180,7 +180,7 @@ pub fn lines(s: &Status) -> [String; 5] {
             };
             let mut stats = format!("{lat}   {loss:.1}% loss   {} {d}", delay_label(*p2p));
             if let Some(ms) = lag_ms {
-                stats.push_str(&format!("   lag {:.1}s", *ms as f32 / 1000.0));
+                stats.push_str(&format!("   lag {ms} ms"));
             }
             // Send rates moved to the chart legend (down/up with live values), so
             // the stats line stays short enough not to clip. Opponent packet size
@@ -859,7 +859,7 @@ mod tests {
         assert_eq!(l[2], "135.135.200.206:32997");
         assert_eq!(
             l[3],
-            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16.2s"
+            "ping 60 ms   0.0% loss   input delay 92 ms   lag 16200 ms"
         );
     }
 

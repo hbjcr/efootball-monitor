@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0-beta.3 — 2026-12-25
+
+* **Fix: the overlay `clocks` line now reports live movement, not a since-kickoff running total.** Each side (`clocks
+  you +N ms   server +M ms`) is now the *current* deviation of that send clock from its own steady rate (a fast EMA
+  minus a slow EMA of its slip). In calm play both read near 0 even after a long match, and they spike only while a
+  clock is actually moving (a pause, a stall, a ratchet step), then settle back toward 0. This removes the confusing
+  case where the clocks read e.g. `you +2642 ms / server +985 ms` while `clock drift` was `0 ms`: those large numbers
+  were accumulated slip, not a live divergence. `clock drift` is unchanged — it remains the accumulated divergence from
+  the match's best moment; the clocks line is now the instantaneous rate of change behind it.
+* **New: P2P accumulated lag is shown in milliseconds.** The overlay, per-minute recap (`lag N ms`) and match summary
+  (`lag N ms (match)`) now print lag in ms instead of `X.Xs`, matching the units used everywhere else.
+* **Change: the match-summary line is highlighted** (bold green) so it stands out from the per-minute recap above it.
+* **Change: the drift-change beep now fires on reductions too.** With `--sound`, the overlay beeps when clock drift (or
+  input delay) *falls*, not only when it rises, so you hear recoveries as well as spikes.
+
 ## 0.2.0-beta.2 — 2026-12-25
 
 * **New: event hooks (`--hook`).** Run any command when the monitor detects an event — log to a database, push to
