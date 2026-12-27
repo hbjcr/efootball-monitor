@@ -142,11 +142,13 @@ little or no packet loss. Real congestion inflates round-trip and drops packets;
 hold-then-dump on a clean round-trip is the lag-switch / throttle shape. Reported with the number of stalls and the
 accumulated update holdup.
 
-### Frame starvation (peer-to-peer visible)
+### Frame starvation (peer-to-peer visible) — a symptom, not a method
 
 Your own client reports, via a counter in its outbound packets, that it is **not receiving the opponent's frames** —
-many times. Edge-counted over the match. It means the opponent is withholding their outbound stream (the send-side
-counterpart of a hold).
+many times, edge-counted over the match. It means your client reached a tick without the opponent's next frame ready and
+stalled. It is a **symptom of either steering method** (send-fewer or send-late), not a distinct manipulation — so it
+confirms your client is being starved, but not how. Read it alongside the recovery rate (see *Two ways to bend the 54 fps
+window*) to tell which method caused it.
 
 ### Injected latency spikes
 
@@ -156,6 +158,34 @@ Input delay jumps far above the match baseline. Reported with the peak and the b
 
 The stream you **receive** sits sustained well below the stream you **send** (see Send rate). A cap on the inbound rate
 that isn't matched on the outbound side.
+
+### Frame-rate modulation — "send fewer" (peer-to-peer visible)
+
+The subtlest clock-steering method, and the one that survives a per-packet `SLIP`/hold-and-release filter. See *Two ways
+to bend the 54 fps window* below for how it relates to hold-and-release. The opponent sends only **50–53 of the 54**
+frames per 1-second window; the missing frames are **never sent** — not delayed, not dropped. Every packet that does
+arrive is on time (inter-arrival under the 70 ms hold threshold), in order, with near-zero loss, and the **sequence stays
+contiguous** (no missing seq numbers — the giveaway that frames weren't dropped). That ~5% deficit accrues one-sided into
+the clock gap, and because the frames are simply absent there is nothing to block packet-by-packet — you'd have to block
+normal, on-time packets. Reported as `Frame-rate modulation` with the held rate and the seconds below nominal; fires when
+the inbound rate sits below 53/s (but above a collapse) for ≥20 s with loss under 1%.
+
+### Two ways to bend the 54 fps window
+
+Both of the clock-steering methods make the opponent's clock fall behind one-sided; they differ only in what happens to
+the frames that don't arrive on time in a window, and the **recovery rate** tells them apart:
+
+| | Send fewer (frame-rate modulation) | Send late (hold-and-release) |
+|---|---|---|
+| Frames | never sent | deferred to a later window |
+| Sequence | contiguous, reduced rate | contiguous, bursty timing |
+| Per-packet fingerprint | none | `HOLD` + `SLIP` (the late burst) |
+| Recovery rate | **= 54/s** (gap cleared only by a resync) | **> 54/s** (backlog drains in a burst) |
+| Blockable? | no | partly (the burst is anomalous) |
+
+Frame starvation (below) is a **symptom of either**, not a third method. The one-sided clock sawtooth that results is
+caught by the regulation detector regardless of which method produced it — the detector works on the *shape of the gap*,
+not the packets, which is why it holds up as attackers change methods.
 
 ## Engine sync windows
 
