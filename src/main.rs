@@ -18,6 +18,7 @@ mod monitor;
 mod overlay;
 mod p2p_delay;
 mod packet;
+mod packet_rate;
 mod probe;
 mod regulator;
 mod replay;
