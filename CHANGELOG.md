@@ -2,15 +2,17 @@
 
 ## 0.2.0-beta.11 — 2026-12-26
 
-* **New signature: frame-rate modulation.** A third manipulation method, found in a capture
-  where the opponent's per-packet `SLIP`/`HOLD` signatures were being filtered out yet the
-  clock still regulated. The opponent paces their stream a few frames/second slow (~50–52/s
-  vs the 54/s nominal) with zero loss and no anomalous packets — every frame arrives on time
-  and in order, there are just ~5% fewer of them. That sustained deficit accrues one-sided
-  into the clock gap exactly like hold-and-release, but there is nothing to block
-  packet-by-packet. The tool now flags it: `Frame-rate modulation - opponent's send rate held
-  near N/s (normal ~54/s) for Ms, loss near zero`, when the inbound rate sits below 53/s (but
-  above a collapse) for ≥20 s with loss under 1%.
+* **New signature: frame-rate modulation (the "send fewer" method).** Found in a capture where
+  the opponent's per-packet `SLIP`/`HOLD` signatures were filtered out yet the clock still
+  regulated. There are two ways to bend the 54 fps window: **send frames late** (hold-and-release
+  — deferred frames catch up in a burst, recovery rate > 54/s, leaves blockable `SLIP`/`HOLD`),
+  or **send fewer frames** — 50–53 of the 54, the missing ones never sent. The "send fewer" case
+  has no anomalous packets at all: contiguous sequence, every frame on time and in order,
+  near-zero loss, recovery at exactly 54/s (no catch-up). Nothing to block packet-by-packet. The
+  tool now flags it: `Frame-rate modulation - opponent's send rate held near N/s (normal 54/s)
+  for Ms, loss near zero`, when the inbound rate sits below 53/s (above a collapse) for ≥20 s with
+  loss under 1%. "Frame starvation" is reclassified in the docs as a symptom of either method,
+  not a method itself.
 
 * **Fix: P2P input delay swung by thousands of ms and didn't match the log.** beta.9 based
   P2P input delay on the clock gap `you − opponent`, but *our own* send clock (`you`) turned

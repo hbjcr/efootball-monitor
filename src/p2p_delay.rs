@@ -139,15 +139,16 @@ pub fn likely_cheats(r: &P2pReport, duration_s: i64) -> Vec<Signature> {
         ));
     }
     // Mild, sustained send-rate reduction (below 54/s but not a collapse) with loss
-    // near zero: frame-rate modulation. No packet is anomalous — the opponent just
-    // paces the stream a few frames/s slow, which accrues one-sided into the clock gap.
-    // Frames are withheld by slowing, not dropped, so there is nothing to block
-    // packet-by-packet (this is what survives a SLIP/hold-and-release filter).
+    // near zero: frame-rate modulation (the "send fewer" mechanism). The opponent sends
+    // 50-53 of the 54 frames per window; the missing frames are never sent (not delayed,
+    // not dropped), so the sequence stays contiguous and the deficit accrues one-sided
+    // into the clock gap until a resync clears it. Nothing is anomalous to block
+    // packet-by-packet - this is what survives a SLIP/hold-and-release filter.
     if r.throttle_s >= THROTTLE_MIN_S && r.worst_loss < 1.0 {
         v.push((
             "rate_modulation",
             format!(
-                "Frame-rate modulation - opponent's send rate held near {}/s (normal ~54/s) for {}s, loss near zero (frames withheld by slowing the stream, not dropped)",
+                "Frame-rate modulation - opponent's send rate held near {}/s (normal 54/s) for {}s, loss near zero (fewer frames sent, not delayed - no catch-up burst)",
                 r.throttle_avg, r.throttle_s,
             ),
         ));
