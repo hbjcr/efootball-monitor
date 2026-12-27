@@ -13,6 +13,7 @@
 //! | 0x0000 (→local)  | P2P  | game data, byte 2 = group id; 100 messages ⇒ session started    |
 //! | UDP len 10 on 5521/10000/30000/50000 | in-game speed test (see `speed.rs`)        |
 
+use crate::packet_rate::EXPECTED;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -167,6 +168,8 @@ pub struct Monitor {
     announced: std::collections::HashSet<&'static str>,
     /// Byte-rate of both directions of the game stream (your send and theirs).
     throughput: crate::throughput::Throughput,
+    /// Game packets received per second, and how many were clean, both modes.
+    packet_rate: crate::packet_rate::PacketRate,
     /// Count of engine sync/resync windows seen this match (both modes).
     sync_events: u32,
     last_p2p: Micros,
@@ -244,6 +247,7 @@ impl Monitor {
             psp_loss_prev: 0.0,
             announced: std::collections::HashSet::new(),
             throughput: crate::throughput::Throughput::new(),
+            packet_rate: Default::default(),
             sync_events: 0,
             last_p2p: 0,
             last_psp: 0,
@@ -363,6 +367,7 @@ impl Monitor {
                 delay_ms: self.overlay_delay_ms(),
                 // Update holdup (both modes): live windowed inbound dead air.
                 lag_ms: Some(self.holdup.recent_ms()),
+                packets: self.packet_rate.current(),
                 kbps_in: self.throughput.in_kbps(),
                 kbps_out: self.throughput.out_kbps(),
                 opp_pkt_b: if i.p2p {
@@ -413,6 +418,9 @@ impl Monitor {
 
     pub fn on_packet(&mut self, p: &UdpPacket, ts: Micros) {
         self.now = self.now.max(ts);
+        if self.info.active {
+            self.packet_rate.tick(ts);
+        }
         let src = p.src.to_string();
         let dst = p.dst.to_string();
         if p.udp_len == 10 && (is_speed_port(p.sport) || is_speed_port(p.dport)) {
@@ -803,6 +811,7 @@ impl Monitor {
             self.jitter = crate::jitter::Jitter::default();
             self.announced.clear();
             self.throughput = crate::throughput::Throughput::new();
+            self.packet_rate = Default::default();
             self.sync_events = 0;
         }
         let i = &self.info;
@@ -1017,6 +1026,7 @@ impl Monitor {
     fn delay_on_download(&mut self, d: &[u8], ts: Micros) {
         self.delay.on_download(d, ts);
         self.holdup.on_inbound(ts); // C-S: relay download dead air
+        self.count_packet(d, ts);
 
         if let Some(pause_ms) = self.jitter.on_in(ts) {
             self.note_sync(ts, pause_ms);
@@ -1218,13 +1228,25 @@ impl Monitor {
             return String::new();
         }
         let whose = if self.info.p2p { "opp" } else { "srv" };
+        let packets = match self.packet_rate.average() {
+            Some((received, clean)) => {
+                format!("  ·  game packets/s avg: received {received:.1}/{EXPECTED}, clean {clean:.1}/{EXPECTED}")
+            }
+            None => String::new(),
+        };
         format!(
-            "  ·  you {:.2} KB/s (floor {:.2}), {whose} {:.2} KB/s (floor {:.2})",
+            "  ·  you {:.2} KB/s (floor {:.2}), {whose} {:.2} KB/s (floor {:.2}){packets}",
             self.throughput.out_avg(),
             self.throughput.out_min(),
             self.throughput.in_avg(),
             self.throughput.in_min(),
         )
+    }
+
+    fn count_packet(&mut self, d: &[u8], ts: Micros) {
+        if let Some(seq) = crate::packet_rate::sequence(d) {
+            self.packet_rate.on_in(seq, ts);
+        }
     }
 
     /// A send-rate-cap signature: the opponent's stream sits sustained well below
@@ -1283,6 +1305,7 @@ impl Monitor {
     /// one-sided loss with a flat round-trip. Packet-driven, so it works in replay.
     fn p2p_delay_on_in(&mut self, d: &[u8], ts: Micros) {
         self.holdup.on_inbound(ts); // P2P: opponent stream dead air
+        self.count_packet(d, ts);
         let f = self.p2p_delay.on_in(d, ts);
         self.overlay_flash(f);
         // SLIP fires in addition to any arrival-level flash above: it is the seq-vs-clock
@@ -1399,8 +1422,14 @@ impl Monitor {
         } else {
             String::new()
         };
+        let packets = match self.packet_rate.current() {
+            Some((received, clean)) => {
+                format!("  {DIM}game packets/s{RESET} received {received}/{EXPECTED} clean {clean}/{EXPECTED}")
+            }
+            None => String::new(),
+        };
         status_line(&format!(
-            "  ping {} {}  {range}  loss {:.1}%{delay}  {}",
+            "  ping {} {}  {range}  loss {:.1}%{delay}{packets}  {}",
             sparkline(&self.graph),
             fmt_ms(last),
             i.loss,
@@ -1551,6 +1580,11 @@ impl Monitor {
                     self.throughput.out_min(),
                     self.throughput.in_avg(),
                     self.throughput.in_min(),
+                ));
+            }
+            if let Some((received, clean)) = self.packet_rate.average() {
+                out(format!(
+                    "  {DIM}Game packets per second - received {received:.1}/{EXPECTED} avg, clean {clean:.1}/{EXPECTED} avg (clean = no SLIP, HOLD, duplicate or reorder){RESET}\n",
                 ));
             }
             // Observational C-S metric (not a verdict): how fast the relay returned

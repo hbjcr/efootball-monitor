@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.12 — 2026-12-26
+
+* **New: game packets per second, out of the 54 expected.** The overlay and the live status line show
+  `game packets/s   received N/54   clean N/54`: how many game packets arrived in the last second, and
+  how many of those were clean (not a `SLIP`, a `HOLD`, a duplicate or out of order). Works in
+  peer-to-peer and client-server. The per-minute line and the match summary show the averages. The
+  count uses the same rules as efootball-anticheat, and it is taken before that tool drops anything.
+
 ## 0.2.0-beta.11 — 2026-12-26
 
 * **New signature: frame-rate modulation (the "send fewer" method).** Found in a capture where

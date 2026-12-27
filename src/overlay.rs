@@ -5,6 +5,8 @@
 //! from the game, can be dragged with the mouse, and is updated from the
 //! monitor through [`Overlay::show`].
 
+use crate::packet_rate::EXPECTED;
+
 /// What the overlay displays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -27,6 +29,9 @@ pub enum Status {
         delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
+        /// Game packets in the last full second: received and clean. `None`
+        /// until one has passed.
+        packets: Option<(u32, u32)>,
         /// Live send rate of the stream you receive (opponent in P2P, relay in
         /// C-S) and of your own uploads, in KB/s. 0 until the first second.
         kbps_in: f32,
@@ -144,11 +149,12 @@ const REG_LIVE_MIN: u32 = 3;
 /// Text lines shown by the window (also used by tests). The fifth line is the
 /// side-by-side clocks, plus the live regulation indicator when present.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn lines(s: &Status) -> [String; 6] {
+pub fn lines(s: &Status) -> [String; 7] {
     match s {
         Status::Waiting => [
             "efootball-monitor".into(),
             "Waiting for a match...".into(),
+            String::new(),
             String::new(),
             String::new(),
             String::new(),
@@ -164,6 +170,7 @@ pub fn lines(s: &Status) -> [String; 6] {
             loss,
             delay_ms,
             lag_ms,
+            packets,
             kbps_in,
             kbps_out,
             opp_pkt_b,
@@ -241,7 +248,13 @@ pub fn lines(s: &Status) -> [String; 6] {
             } else {
                 String::new()
             };
-            [head, who, ipline, stats, clocks, manip]
+            let rate = match packets {
+                Some((received, clean)) => {
+                    format!("game packets/s   received {received}/{EXPECTED}   clean {clean}/{EXPECTED}")
+                }
+                None => format!("game packets/s   received --/{EXPECTED}   clean --/{EXPECTED}"),
+            };
+            [head, who, ipline, stats, clocks, manip, rate]
         }
     }
 }
@@ -774,10 +787,10 @@ mod win {
         SetBkMode(hdc, TRANSPARENT as _);
         let small = font(16, FW_SEMIBOLD as i32);
         let big = font(26, FW_BOLD as i32);
-        let [head, area, ip, stats, clocks, manip] = lines(&status);
+        let [head, area, ip, stats, clocks, manip, rate] = lines(&status);
         // Each readout on its own row, top to bottom, sized so nothing overlaps or
-        // clips in either mode: header, name (large), IP, stats, clocks, then the
-        // network-manipulation line. The send-rate chart sits below.
+        // clips in either mode: header, name (large), IP, stats, clocks, game packets,
+        // then the network-manipulation line. The send-rate chart sits below.
         text(hdc, 18, 10, &head, small, 0x9ca3af);
         text(hdc, 18, 32, &area, big, 0xf9fafb);
         if !ip.is_empty() {
@@ -797,10 +810,17 @@ mod win {
             DeleteObject(cf as _);
         }
 
+        // Game packets received per second, below the clocks.
+        if !rate.is_empty() {
+            let pf = font(16, FW_SEMIBOLD as i32);
+            text(hdc, 18, 140, &rate, pf, 0xf9fafb);
+            DeleteObject(pf as _);
+        }
+
         // Network-manipulation indicator on its own line, readable: red, semibold.
         if !manip.is_empty() {
             let rf = font(15, FW_SEMIBOLD as i32);
-            text(hdc, 18, 146, &manip, rf, 0xf87171);
+            text(hdc, 18, 160, &manip, rf, 0xf87171);
             DeleteObject(rf as _);
         }
 
@@ -861,6 +881,7 @@ mod tests {
             loss: 2.5,
             delay_ms: None,
             lag_ms: None,
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -878,6 +899,7 @@ mod tests {
                 "ping 182 ms   2.5% loss   input delay -- ms   update holdup 0 ms".to_string(),
                 String::new(),
                 String::new(),
+                "game packets/s   received --/54   clean --/54".to_string(),
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -896,6 +918,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(519),
             lag_ms: None,
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -922,6 +945,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(92),
             lag_ms: Some(16200),
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -954,6 +978,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(92),
             lag_ms: None,
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -983,6 +1008,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(62),
             lag_ms: None,
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -1012,6 +1038,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(24),
             lag_ms: None,
+            packets: None,
             kbps_in: 9.0,
             kbps_out: 11.0,
             opp_pkt_b: 104,
@@ -1060,6 +1087,7 @@ mod tests {
             loss: 0.0,
             delay_ms: Some(0),
             lag_ms: Some(0),
+            packets: None,
             kbps_in: 0.0,
             kbps_out: 0.0,
             opp_pkt_b: 0,
@@ -1076,6 +1104,19 @@ mod tests {
         // including a large negative client-server gap.
         assert!(lines(&match_status(true, 123, 10))[4].ends_with("(total: +113 ms)"));
         assert!(lines(&match_status(false, 12, 3751))[4].ends_with("(total: -3739 ms)"));
+    }
+
+    #[test]
+    fn game_packets_line_shows_received_and_clean_out_of_54() {
+        let mut s = match_status(true, 0, 0);
+        if let Status::Match { packets, .. } = &mut s {
+            *packets = Some((52, 50));
+        }
+        assert_eq!(
+            lines(&s)[6],
+            "game packets/s   received 52/54   clean 50/54"
+        );
+        assert_eq!(lines(&Status::Waiting)[6], "");
     }
 
     #[test]

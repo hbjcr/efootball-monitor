@@ -155,6 +155,11 @@ hide it until the next match). It shows, top to bottom:
   dead air in the stream you receive (the opponent in P2P, the relay download in C-S): time the other side's game-state
   updates failed to arrive on schedule, in the last 15 seconds (the match-cumulative total is kept for the summary). It is
   a continuity measure, not latency and not input delay;
+- a **game packets** readout, `game packets/s   received N/54   clean N/54`: how many of the 54
+  game packets expected each second you received in the last one, and how many of those were clean (not a `SLIP`, a
+  `HOLD`, a duplicate or out of order). Only eFootball match data is counted. A second can read 53 or 55 on a normal
+  connection, and duplicates can push `received` over 54. In client-server the packets come from the Konami relay, not
+  directly from the opponent. If efootball-anticheat is running on the same PC, this counts packets before it drops any;
 - a **network-manipulation indicator** — `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` — appears on its own red
   line once several one-sided sawtooth/ratchet cycles have accrued, showing the cycle count and median cadence. It flags
   an automated controller that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a
@@ -342,7 +347,8 @@ Engine **sync windows** — the stream pausing (a >70 ms hold) then catching up 
 
 The **send rate** of the stream you send and the stream you receive is shown per minute
 (`you X KB/s (floor Y), srv/opp Z KB/s (floor W)`) and in the summary. The floor is the lowest non-stall second, so a
-sustained cap on either side's send rate is readable directly. In peer-to-peer the inbound stream is the opponent's
+sustained cap on either side's send rate is readable directly. The same lines give the average **game packets per
+second** received and clean, out of 54. In peer-to-peer the inbound stream is the opponent's
 own upload; in client-server it's the Konami relay's downstream, not the opponent.
 
 **End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a summary with the ping,
