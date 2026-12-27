@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.13 — 2026-12-27
+
+* **Fix: console artifacts from the live status line.** On a console narrower than the status line,
+  the line wrapped onto a second row that the one-line clear could not erase, so each refresh left
+  behind the wrapped remainder. The status line now disables terminal autowrap while it draws, so it
+  stays on a single row and redraws cleanly. On a console narrower than the full line the right edge
+  (the game-packets readout and the match clock) is clipped rather than wrapped.
+
 ## 0.2.0-beta.12 — 2026-12-26
 
 * **New: game packets per second, out of the 54 expected.** The overlay and the live status line show

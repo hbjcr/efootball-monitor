@@ -60,6 +60,13 @@ fn ascii() -> bool {
 }
 
 const CLEAR_LINE: &str = "\r\x1b[2K";
+// Disable/enable the terminal's line autowrap (DECAWM). The live status line
+// can be wider than the console; with autowrap on it spills onto a second
+// physical row that CLEAR_LINE (one row) can't erase, leaving artifacts. We
+// turn autowrap off just for that line so an over-wide line is clipped to one
+// row, then turn it back on so normal multi-line output is unaffected.
+const WRAP_OFF: &str = "\x1b[?7l";
+const WRAP_ON: &str = "\x1b[?7h";
 
 /// print + flush. Clears the live status line first, if any.
 pub fn out(s: impl AsRef<str>) {
@@ -80,7 +87,7 @@ pub fn status_line(s: &str) {
         return;
     }
     let mut o = std::io::stdout().lock();
-    let _ = write!(o, "{CLEAR_LINE}{s}");
+    let _ = write!(o, "{WRAP_OFF}{CLEAR_LINE}{s}{WRAP_ON}");
     let _ = o.flush();
     STATUS.store(true, Relaxed);
 }
