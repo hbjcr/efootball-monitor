@@ -155,17 +155,17 @@ hide it until the next match). It shows, top to bottom:
   dead air in the stream you receive (the opponent in P2P, the relay download in C-S): time the other side's game-state
   updates failed to arrive on schedule, in the last 15 seconds (the match-cumulative total is kept for the summary). It is
   a continuity measure, not latency and not input delay;
+- a **game packets** readout, `game packets/s   received N/54   clean N/54`: how many of the 54
+  game packets expected each second you received in the last one, and how many of those were clean (not a `SLIP`, a
+  `HOLD`, a duplicate or out of order). Only eFootball match data is counted. A second can read 53 or 55 on a normal
+  connection, and duplicates can push `received` over 54. In client-server the packets come from the Konami relay, not
+  directly from the opponent. If efootball-anticheat is running on the same PC, this counts packets before it drops any;
 - a **network-manipulation indicator** — `⚠ NETWORK MANIPULATION: N instances, ~Ts intervals` — appears on its own red
   line once several one-sided sawtooth/ratchet cycles have accrued, showing the cycle count and median cadence. It flags
   an automated controller that holds a one-sided timing advantage by re-injecting delay whenever it decays toward a
   setpoint. The match summary reports the same with full evidence and, when strictly confirmed, calls it out as confirmed
   automated manipulation — the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle
   cannot come from a normal connection or an engine resync;
-- a **game packets** readout, `game packets/s   received N/54   clean N/54`, left of the chart legend: how many of the 54
-  game packets expected each second you received in the last one, and how many of those were clean (not a `SLIP`, a
-  `HOLD`, a duplicate or out of order). Only eFootball match data is counted. A second can read 53 or 55 on a normal
-  connection, and duplicates can push `received` over 54. In client-server the packets come from the Konami relay, not
-  directly from the opponent. If efootball-anticheat is running on the same PC, this counts packets before it drops any;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.

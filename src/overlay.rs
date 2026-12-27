@@ -789,8 +789,8 @@ mod win {
         let big = font(26, FW_BOLD as i32);
         let [head, area, ip, stats, clocks, manip, rate] = lines(&status);
         // Each readout on its own row, top to bottom, sized so nothing overlaps or
-        // clips in either mode: header, name (large), IP, stats, clocks, then the
-        // network-manipulation line. The send-rate chart sits below.
+        // clips in either mode: header, name (large), IP, stats, clocks, game packets,
+        // then the network-manipulation line. The send-rate chart sits below.
         text(hdc, 18, 10, &head, small, 0x9ca3af);
         text(hdc, 18, 32, &area, big, 0xf9fafb);
         if !ip.is_empty() {
@@ -810,18 +810,18 @@ mod win {
             DeleteObject(cf as _);
         }
 
+        // Game packets received per second, below the clocks.
+        if !rate.is_empty() {
+            let pf = font(16, FW_SEMIBOLD as i32);
+            text(hdc, 18, 140, &rate, pf, 0xf9fafb);
+            DeleteObject(pf as _);
+        }
+
         // Network-manipulation indicator on its own line, readable: red, semibold.
         if !manip.is_empty() {
             let rf = font(15, FW_SEMIBOLD as i32);
-            text(hdc, 18, 146, &manip, rf, 0xf87171);
+            text(hdc, 18, 160, &manip, rf, 0xf87171);
             DeleteObject(rf as _);
-        }
-
-        // Game packets received per second, on the free left side of the chart's legend row.
-        if !rate.is_empty() {
-            let pf = font(16, FW_SEMIBOLD as i32);
-            text(hdc, 18, CHART_TOP - 21, &rate, pf, 0xf9fafb);
-            DeleteObject(pf as _);
         }
 
         // Version, dim, bottom-right — clear of long provider headers up top and of
