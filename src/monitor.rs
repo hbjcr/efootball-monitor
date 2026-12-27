@@ -13,6 +13,7 @@
 //! | 0x0000 (→local)  | P2P  | game data, byte 2 = group id; 100 messages ⇒ session started    |
 //! | UDP len 10 on 5521/10000/30000/50000 | in-game speed test (see `speed.rs`)        |
 
+use crate::packet_rate::EXPECTED;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -167,7 +168,7 @@ pub struct Monitor {
     announced: std::collections::HashSet<&'static str>,
     /// Byte-rate of both directions of the game stream (your send and theirs).
     throughput: crate::throughput::Throughput,
-    /// Packets per second received, total and clean, both modes.
+    /// Game packets received per second, and how many were clean, both modes.
     packet_rate: crate::packet_rate::PacketRate,
     /// Count of engine sync/resync windows seen this match (both modes).
     sync_events: u32,
@@ -1228,8 +1229,8 @@ impl Monitor {
         }
         let whose = if self.info.p2p { "opp" } else { "srv" };
         let packets = match self.packet_rate.average() {
-            Some((total, clean)) => {
-                format!("  ·  packets/s avg: total {total:.1}, clean {clean:.1}")
+            Some((received, clean)) => {
+                format!("  ·  game packets/s avg: received {received:.1}/{EXPECTED}, clean {clean:.1}/{EXPECTED}")
             }
             None => String::new(),
         };
@@ -1422,8 +1423,8 @@ impl Monitor {
             String::new()
         };
         let packets = match self.packet_rate.current() {
-            Some((total, clean)) => {
-                format!("  {DIM}packets/s{RESET} total {total} clean {clean}")
+            Some((received, clean)) => {
+                format!("  {DIM}game packets/s{RESET} received {received}/{EXPECTED} clean {clean}/{EXPECTED}")
             }
             None => String::new(),
         };
@@ -1581,9 +1582,9 @@ impl Monitor {
                     self.throughput.in_min(),
                 ));
             }
-            if let Some((total, clean)) = self.packet_rate.average() {
+            if let Some((received, clean)) = self.packet_rate.average() {
                 out(format!(
-                    "  {DIM}Packets received per second - total {total:.1} avg, clean {clean:.1} avg (no SLIP, HOLD, duplicate or reorder){RESET}\n",
+                    "  {DIM}Game packets per second - received {received:.1}/{EXPECTED} avg, clean {clean:.1}/{EXPECTED} avg (clean = no SLIP, HOLD, duplicate or reorder){RESET}\n",
                 ));
             }
             // Observational C-S metric (not a verdict): how fast the relay returned

@@ -5,6 +5,8 @@
 //! from the game, can be dragged with the mouse, and is updated from the
 //! monitor through [`Overlay::show`].
 
+use crate::packet_rate::EXPECTED;
+
 /// What the overlay displays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -27,7 +29,7 @@ pub enum Status {
         delay_ms: Option<i64>,
         /// Accumulated lag this match in ms; `None` when not tracked yet.
         lag_ms: Option<i64>,
-        /// Packets received in the last full second: total and clean. `None`
+        /// Game packets in the last full second: received and clean. `None`
         /// until one has passed.
         packets: Option<(u32, u32)>,
         /// Live send rate of the stream you receive (opponent in P2P, relay in
@@ -247,8 +249,10 @@ pub fn lines(s: &Status) -> [String; 7] {
                 String::new()
             };
             let rate = match packets {
-                Some((total, clean)) => format!("packets/s   total {total}   clean {clean}"),
-                None => "packets/s   total --   clean --".to_string(),
+                Some((received, clean)) => {
+                    format!("game packets/s   received {received}/{EXPECTED}   clean {clean}/{EXPECTED}")
+                }
+                None => format!("game packets/s   received --/{EXPECTED}   clean --/{EXPECTED}"),
             };
             [head, who, ipline, stats, clocks, manip, rate]
         }
@@ -813,7 +817,7 @@ mod win {
             DeleteObject(rf as _);
         }
 
-        // Packets received per second, on the free left side of the chart's legend row.
+        // Game packets received per second, on the free left side of the chart's legend row.
         if !rate.is_empty() {
             let pf = font(16, FW_SEMIBOLD as i32);
             text(hdc, 18, CHART_TOP - 21, &rate, pf, 0xf9fafb);
@@ -895,7 +899,7 @@ mod tests {
                 "ping 182 ms   2.5% loss   input delay -- ms   update holdup 0 ms".to_string(),
                 String::new(),
                 String::new(),
-                "packets/s   total --   clean --".to_string(),
+                "game packets/s   received --/54   clean --/54".to_string(),
             ]
         );
         assert_eq!(latency_rgb(182), 0xf87171);
@@ -1103,12 +1107,15 @@ mod tests {
     }
 
     #[test]
-    fn packets_line_shows_total_and_clean() {
+    fn game_packets_line_shows_received_and_clean_out_of_54() {
         let mut s = match_status(true, 0, 0);
         if let Status::Match { packets, .. } = &mut s {
-            *packets = Some((54, 51));
+            *packets = Some((52, 50));
         }
-        assert_eq!(lines(&s)[6], "packets/s   total 54   clean 51");
+        assert_eq!(
+            lines(&s)[6],
+            "game packets/s   received 52/54   clean 50/54"
+        );
         assert_eq!(lines(&Status::Waiting)[6], "");
     }
 

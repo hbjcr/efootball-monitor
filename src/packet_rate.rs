@@ -1,4 +1,4 @@
-//! Packets per second you receive: the total, and how many are clean.
+//! Game packets received per second, out of the 54 expected, and how many are clean.
 //!
 //! A packet is clean when its timing and sequence are normal. It is not when it
 //! is a SLIP (40 ms or more off its schedule), a HOLD (it ends a gap over 70 ms),
@@ -8,7 +8,9 @@
 use crate::util::Micros;
 use std::collections::BTreeSet;
 
-const SLOT_US: f64 = 1_000_000.0 / 54.0;
+/// Game packets each side sends per second.
+pub const EXPECTED: u32 = 54;
+const SLOT_US: f64 = 1_000_000.0 / EXPECTED as f64;
 const SLIP_US: f64 = 40_000.0;
 const HOLD_US: Micros = 70_000;
 /// Past this the sequence-vs-clock comparison is re-anchored.
@@ -132,12 +134,12 @@ impl PacketRate {
         }
     }
 
-    /// Total and clean packets in the last full second. `None` before the first.
+    /// Game packets received, and clean ones, in the last full second. `None` before the first.
     pub fn current(&self) -> Option<(u32, u32)> {
         self.current
     }
 
-    /// Average from the first to the last second with packets, total and clean.
+    /// Average from the first to the last second with packets, received and clean.
     /// `None` before the first full second.
     pub fn average(&self) -> Option<(f64, f64)> {
         (self.seconds > 0).then(|| {

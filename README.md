@@ -161,11 +161,11 @@ hide it until the next match). It shows, top to bottom:
   setpoint. The match summary reports the same with full evidence and, when strictly confirmed, calls it out as confirmed
   automated manipulation — the one pattern the tool names as a cheat, because a one-sided, periodic, decay≈refill cycle
   cannot come from a normal connection or an engine resync;
-- a **packets per second** readout, `packets/s   total N   clean N`, left of the chart legend: the game packets you received
-  in the last second, and how many were normal (not a `SLIP`, a `HOLD`, a duplicate or out of order). About 54 is normal for
-  both. A low `total` means fewer packets are arriving; a `clean` below `total` means some arrived with an anomaly. In
-  client-server the packets come from the Konami relay, not directly from the opponent. If efootball-anticheat is running
-  on the same PC, this counts packets before it drops any;
+- a **game packets** readout, `game packets/s   received N/54   clean N/54`, left of the chart legend: how many of the 54
+  game packets expected each second you received in the last one, and how many of those were clean (not a `SLIP`, a
+  `HOLD`, a duplicate or out of order). Only eFootball match data is counted. A second can read 53 or 55 on a normal
+  connection, and duplicates can push `received` over 54. In client-server the packets come from the Konami relay, not
+  directly from the opponent. If efootball-anticheat is running on the same PC, this counts packets before it drops any;
 - once the match is running, a **send-rate chart**: download and upload in KB/s over the last few minutes (1 Hz
   samples), with a speed axis (KB/s, gridlines) and a time axis (`now`, `-1m`, …). Download is a light-blue line over
   a translucent blue band; upload is a light-green line; the legend shows the live down/up values with colored chips.
@@ -347,8 +347,8 @@ Engine **sync windows** — the stream pausing (a >70 ms hold) then catching up 
 
 The **send rate** of the stream you send and the stream you receive is shown per minute
 (`you X KB/s (floor Y), srv/opp Z KB/s (floor W)`) and in the summary. The floor is the lowest non-stall second, so a
-sustained cap on either side's send rate is readable directly. The same lines give the average **packets per second**
-received, total and clean. In peer-to-peer the inbound stream is the opponent's
+sustained cap on either side's send rate is readable directly. The same lines give the average **game packets per
+second** received and clean, out of 54. In peer-to-peer the inbound stream is the opponent's
 own upload; in client-server it's the Konami relay's downstream, not the opponent.
 
 **End of match**: after 8 s without traffic (client-server) or 3 s (peer-to-peer) you get a summary with the ping,
