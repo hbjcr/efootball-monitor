@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0-beta.14 — 2026-12-27
+
+* **Added: `EFM_TRACE` diagnostic tracing for the overlay-freeze investigation.** Setting the
+  `EFM_TRACE=1` environment variable makes the monitor print high-resolution timing traces to
+  stderr from the probe/tick threads, the capture-thread heartbeat, and each stage of the overlay's
+  paint and chart drawing, so a freeze (such as the one seen when a peer disconnects and the game
+  pulls them back) can be pinpointed to the exact stage. Off by default, with no cost when the
+  variable is unset.
+
 ## 0.2.0-beta.13 — 2026-12-27
 
 * **Fix: console artifacts from the live status line.** On a console narrower than the status line,
