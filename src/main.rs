@@ -375,6 +375,7 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
         sound: !display.no_sound,
         hook: display.hook.clone(),
     };
+    util::trace_init();
     let mut mon = Monitor::new(cfg, local_ips, geo, speed);
     if !args.no_overlay {
         mon.overlay = overlay::Overlay::start();
@@ -386,6 +387,7 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
     {
         let mon = mon.clone();
         thread::spawn(move || loop {
+            util::trace("probe-thread: probe_target (lock)");
             let target = mon.lock().unwrap().probe_target();
             let mut spent = 0;
             if let Some((ip, port)) = target {
@@ -395,11 +397,14 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
                     probe::tcping(&ip, port)
                 };
                 let ms = ms.min(1000);
+                util::trace("probe-thread: after_probe (lock)");
                 mon.lock().unwrap().after_probe(ms);
                 spent = ms as u64;
             }
             thread::sleep(Duration::from_millis(1000u64.saturating_sub(spent)));
+            util::trace("probe-thread: tick (lock)");
             mon.lock().unwrap().tick(now_micros());
+            util::trace("probe-thread: tick done");
         });
     }
 
@@ -423,6 +428,7 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
     // Capture loop. The recording is flushed at least once per second so that
     // closing the window loses at most the last second.
     let mut last_flush = now_micros();
+    let mut last_trace = 0i64;
     loop {
         match cap.next_packet() {
             Ok(p) => {
@@ -432,6 +438,10 @@ fn run_live(args: LiveArgs, display: &DisplayArgs) -> Result<()> {
                     w.write(ts, p.data).context("cannot write the recording")?;
                 }
                 if let Some(udp) = packet::parse(linktype, p.data) {
+                    if ts - last_trace >= 1_000_000 {
+                        util::trace("capture-thread: alive (about to lock+on_packet, ~1Hz)");
+                        last_trace = ts;
+                    }
                     mon.lock().unwrap().on_packet(&udp, ts);
                 }
             }

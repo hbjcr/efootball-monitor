@@ -378,6 +378,7 @@ mod win {
     }
 
     pub fn update(status: Status) {
+        crate::util::trace("overlay/update: sample_chart + PostMessage");
         sample_chart(&status);
         let mut cur = STATUS.lock().unwrap();
         if cur.as_ref() == Some(&status) {
@@ -501,6 +502,7 @@ mod win {
                 0
             }
             WM_STATUS => {
+                crate::util::trace("overlay/wnd_proc: WM_STATUS");
                 if matches!(*STATUS.lock().unwrap(), Some(Status::Match { .. })) {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     SetWindowPos(
@@ -517,6 +519,7 @@ mod win {
                 0
             }
             WM_TIMER => {
+                crate::util::trace("overlay/wnd_proc: WM_TIMER");
                 // Drop faded events; repaint while any (or one) is still alight.
                 let now = Instant::now();
                 let mut ev = EVENTS.lock().unwrap();
@@ -530,7 +533,9 @@ mod win {
             }
             WM_ERASEBKGND => 1,
             WM_PAINT => {
+                crate::util::trace("overlay/wnd_proc: WM_PAINT -> paint()");
                 paint(hwnd);
+                crate::util::trace("overlay/wnd_proc: WM_PAINT paint() returned");
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -610,6 +615,7 @@ mod win {
     }
 
     unsafe fn draw_chart(hdc: HDC) {
+        crate::util::trace("overlay/draw_chart: start");
         let hist = HIST.lock().unwrap();
         let panel = RECT {
             left: CHART_L - 4,
@@ -693,6 +699,7 @@ mod win {
         let grid = CreatePen(PS_SOLID as _, 1, colorref(GRID_RGB));
         let og = SelectObject(hdc, grid as _);
         // Horizontal gridlines + speed (KB/s) labels in the left gutter.
+        crate::util::trace("overlay/draw_chart: y-axis gridline loop");
         let mut v = 0.0f32;
         while v <= ymax + 0.001 {
             let y = CHART_BOT - ((v / ymax) * h) as i32;
@@ -713,6 +720,7 @@ mod win {
             );
             v += ystep;
         }
+        crate::util::trace("overlay/draw_chart: time-axis gridline loop");
         // Vertical gridlines + time labels, every 60 s back from "now" (right).
         let mut age = 0i64;
         while (age as usize) < n {
@@ -742,6 +750,7 @@ mod win {
 
         // Download edge (light blue) over its own translucent band, then upload
         // (light green) on top — both drawn over the band and grid.
+        crate::util::trace("overlay/draw_chart: data line loop");
         for (up, col) in [(false, DOWN_RGB), (true, UP_RGB)] {
             let pts: Vec<POINT> = hist
                 .iter()
@@ -754,10 +763,12 @@ mod win {
             SelectObject(hdc, old);
             DeleteObject(pen as _);
         }
+        crate::util::trace("overlay/draw_chart: end");
     }
 
     unsafe fn paint(hwnd: HWND) {
         let status = STATUS.lock().unwrap().clone().unwrap_or(Status::Waiting);
+        crate::util::trace("overlay/paint: start");
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
         let rect = RECT {
@@ -834,7 +845,9 @@ mod win {
 
         // Send-rate sparkline (download + upload KB/s over recent history).
         if matches!(status, Status::Match { .. }) {
+            crate::util::trace("overlay/paint: draw_chart");
             draw_chart(hdc);
+            crate::util::trace("overlay/paint: draw_chart done");
         }
 
         // Event notifications: each event appears as a text label (HOLD / STARVE
@@ -861,6 +874,7 @@ mod win {
             }
             DeleteObject(nfont as _);
         }
+        crate::util::trace("overlay/paint: end (EndPaint)");
         EndPaint(hwnd, &ps);
     }
 }

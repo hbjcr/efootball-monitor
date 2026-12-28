@@ -13,6 +13,31 @@ pub fn now_micros() -> Micros {
     d.as_micros() as Micros
 }
 
+// --- Diagnostic tracing (off unless EFM_TRACE is set) ------------------------
+// Prints a timestamped, thread-labelled line to stderr so that, when the
+// overlay/live path hangs, the last line shows which thread stopped and where.
+// Enable with EFM_TRACE=1; capture with `... 2> trace.txt`.
+static TRACE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TRACE_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub fn trace_init() {
+    if std::env::var_os("EFM_TRACE").is_some() {
+        TRACE_T0.get_or_init(std::time::Instant::now);
+        TRACE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("[efm-trace] tracing enabled");
+    }
+}
+
+pub fn trace(msg: &str) {
+    if TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        let ms = TRACE_T0
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis();
+        eprintln!("[efm-trace +{ms}ms] {msg}");
+    }
+}
+
 fn local(ts: Micros) -> DateTime<Local> {
     Local
         .timestamp_opt(
